@@ -1,0 +1,247 @@
+//! Repeatable screenshots of the real renderer, with a deterministic clock
+//! and sample content. No filenames or account details are read from the PC.
+use crate::{
+    assets::Art, data::*, files::*, geom::*, model::*, paint::Canvas, platform::Machine, ui,
+};
+use std::path::{Path, PathBuf};
+type Output = Result<(), Box<dyn std::error::Error>>;
+pub fn fixture() -> State {
+    let now = Now {
+        day: Day {
+            y: 2026,
+            m: 4,
+            d: 1,
+        },
+        h: 9,
+        m: 41,
+        s: 0,
+    };
+    let mut s = State::new(Prefs::default(), now, true);
+    s.status.battery = Some(100);
+    s.status.online = true;
+    s.status.sound = 0.54;
+    s.status.audio = true;
+    let gb = 1u64 << 30;
+    s.system = Machine {
+        user: "Алексей".into(),
+        cpu: "AMD Ryzen 7".into(),
+        gpu: "AMD Radeon Graphics".into(),
+        os: "Windows 11".into(),
+        ram: 32 * gb,
+        free: 21 * gb,
+        disk: 512 * gb,
+        space: 290 * gb,
+        cpu_load: 0.27,
+        uptime: 10890,
+        history: (0..80)
+            .map(|i| {
+                (0.3 + (i as f32 * 1.925).cos() * 0.07 + (i as f32 * 0.185).sin() * 0.16).abs()
+            })
+            .collect(),
+        ..Default::default()
+    };
+    s.pref.todos = vec![
+        Todo {
+            text: "Забрать фотографии".into(),
+            done: false,
+            date: "2026-04-01".into(),
+        },
+        Todo {
+            text: "Репетиция в 18:00".into(),
+            done: false,
+            date: "2026-04-06".into(),
+        },
+        Todo {
+            text: "Поездка".into(),
+            done: false,
+            date: "2026-04-18".into(),
+        },
+    ];
+    s.pref.notes=vec![Note{text:"Маршрут на выходные\n\nВстретиться у станции в 10:30. Пройти пешком до набережной, затем зайти на выставку.\n\nВзять с собой\n• фотоаппарат\n• запасной аккумулятор\n• блокнот".to_string(),stamp:now.stamp()},
+        Note{text:"Планы на апрель\nРазобрать фотографии".to_string(),stamp:now.stamp()}];
+    s.pref.contacts = vec![Contact {
+        name: "Алексей".into(),
+        detail: "alex@example.com".into(),
+    }];
+    s.folders = [
+        "C:\\Users\\Alex",
+        "Desktop",
+        "Documents",
+        "Downloads",
+        "Pictures",
+        "Music",
+        "Videos",
+        "C:\\",
+    ]
+    .into_iter()
+    .map(PathBuf::from)
+    .collect();
+    s.finder.path = s.folders[0].clone();
+    for (i, name) in [
+        "Видео",
+        "Документы",
+        "Загрузки",
+        "Избранное",
+        "Изображения",
+        "Музыка",
+        "Объекты 3D",
+        "Проекты",
+        "Рабочий стол",
+        "Снимки экрана",
+        "Ссылки",
+        "Фото",
+        "Черновик.txt",
+        "Архив.zip",
+        "Расписание.pdf",
+    ]
+    .iter()
+    .enumerate()
+    {
+        s.finder.entries.push(File::new(
+            s.finder.path.join(name),
+            i < 12,
+            (i + 1) as u64 * 7061,
+            0,
+        ));
+    }
+    s.finder.selected = Some(1);
+    s.loaded = true;
+    s.downloads.entries = s.finder.entries.iter().skip(12).cloned().collect();
+    s.advance();
+    s
+}
+fn snapshot(name: &str, dir: &Path, s: &mut State, c: &Canvas, art: &Art) -> Output {
+    s.advance();
+    c.begin(s.scale);
+    ui::draw(s, c, art);
+    c.end()?;
+    c.save(&dir.join(format!("{name}.png")))?;
+    Ok(())
+}
+pub fn render(dir: &Path, all: bool) -> Output {
+    std::fs::create_dir_all(dir)?;
+    let c = Canvas::new(None, 1610, 1046)?;
+    let art = Art::new(&c, 0, "")?;
+    let mut s = fixture();
+    s.pref.english = true;
+    s.pref.time24 = false;
+    snapshot("Desktop", dir, &mut s, &c, &art)?;
+    s.pref.english = false;
+    s.pref.time24 = true;
+    s.open_win(Settings);
+    s.settings.page = Page::Appearance;
+    snapshot("Settings", dir, &mut s, &c, &art)?;
+    s.wins.clear();
+    s.show_panel(Panel::Launchpad, Rect::default());
+    s.work.editor.focus = None;
+    snapshot("Applications", dir, &mut s, &c, &art)?;
+    s.dismiss();
+    s.open_win(Finder);
+    s.show_panel(Panel::Center, Rect::default());
+    snapshot("Finder", dir, &mut s, &c, &art)?;
+    s.dismiss();
+    s.wins.clear();
+    s.pref.theme = 1;
+    s.open_win(Notes);
+    s.work.editor.focus = None;
+    s.wins[0].b = s.wins[0].b.shift(-181., -42.);
+    s.open_win(Calculator);
+    s.wins[1].b = s.wins[1].b.shift(396., 50.);
+    for key in ["1", "2", "×", "8", "="] {
+        s.work.calc.key(key);
+    }
+    snapshot("Night", dir, &mut s, &c, &art)?;
+    s.pref.theme = 0;
+    s.wins.clear();
+    s.on_desktop = true;
+    s.pref.widgets = [true; 4];
+    s.work.editor.focus = None;
+    s.show_panel(Panel::Center, Rect::default());
+    snapshot("Widgets", dir, &mut s, &c, &art)?;
+    s.pref.widgets = [false; 4];
+    s.dismiss();
+    s.pointer = pt(720., 1000.);
+    s.dock_hover = 10.7;
+    s.dock_amount = 1.;
+    s.show_panel(Panel::Menu(Menu::Apple), r(8., 1., 39., 32.));
+    s.dock_amount = 0.;
+    snapshot("Menu", dir, &mut s, &c, &art)?;
+    if !all {
+        return Ok(());
+    }
+    let c = Canvas::new(None, 1080, 740)?;
+    let mut art = Art::new(&c, 0, "")?;
+    let mut s = fixture();
+    s.resize(1080, 740);
+    for pg in PAGES {
+        s.page(pg);
+        s.pref.theme = if matches!(
+            pg,
+            Page::Power | Page::Wallpaper | Page::Sound | Page::Bluetooth | Page::Notifications
+        ) {
+            1
+        } else {
+            0
+        };
+        snapshot(&format!("pg-{pg:?}"), dir, &mut s, &c, &art)?;
+    }
+    s.pref.theme = 0;
+    for a in [
+        Finder, Calculator, Calendar, Clock, Notes, Contacts, Reminders, Board, Browser, Monitor,
+        Help, About, Preview, Photos,
+    ] {
+        s.wins.clear();
+        s.open_win(a);
+        s.work.quick = s.finder.entries.first().cloned();
+        snapshot(&format!("app-{a:?}"), dir, &mut s, &c, &art)?;
+    }
+    s.wins.clear();
+    s.on_desktop = true;
+    for (i, pan) in [
+        Panel::Launchpad,
+        Panel::Spotlight,
+        Panel::Menu(Menu::Apple),
+        Panel::Center,
+        Panel::Battery,
+        Panel::Today,
+        Panel::Network,
+        Panel::FolderName,
+        Panel::Downloads,
+        Panel::ConfirmReset,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        s.show_panel(pan, r(10., 5., 32., 32.));
+        snapshot(&format!("panel-{i}"), dir, &mut s, &c, &art)?;
+    }
+    s.dismiss();
+    s.open_win(Finder);
+    s.open_win(Settings);
+    s.open_win(Calculator);
+    s.open_win(Calendar);
+    s.panel = Panel::Mission;
+    snapshot("mission", dir, &mut s, &c, &art)?;
+    s.wins.clear();
+    s.panel = Panel::Closed;
+    s.pref.side = 1;
+    s.pref.wall = 2;
+    art.select(&c, 2, "")?;
+    s.page(Page::Dock);
+    snapshot("left", dir, &mut s, &c, &art)?;
+    let c = Canvas::new(None, 1920, 1080)?;
+    let art = Art::new(&c, 0, "")?;
+    let mut s = fixture();
+    s.resize(1920, 1080);
+    snapshot("wide", dir, &mut s, &c, &art)?;
+    let c = Canvas::new(None, 1280, 720)?;
+    let art = Art::new(&c, 0, "")?;
+    let mut s = fixture();
+    s.dpi = 1.5;
+    s.resize(1280, 720);
+    s.page(Page::Dock);
+    snapshot("small", dir, &mut s, &c, &art)?;
+    s.show_panel(Panel::Launchpad, Rect::default());
+    snapshot("small-apps", dir, &mut s, &c, &art)?;
+    Ok(())
+}

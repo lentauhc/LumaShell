@@ -1,0 +1,865 @@
+//! Native view lifetimes, isolated hit maps and per-display coordinates.
+//! D2D HWND targets for desktops and clients. Alpha bars use small top-down
+//! DIBs, with a full-screen surface allocated only while a menu is open.
+use super::*;
+use windows::Win32::UI::Shell::{
+    ABE_BOTTOM, ABE_LEFT, ABE_RIGHT, ABE_TOP, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS,
+    APPBARDATA, SHAppBarMessage,
+};
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Display {
+    pub rect: RECT,
+    pub dpi: u32,
+    pub primary: bool,
+}
+pub(super) fn width(r: RECT) -> i32 {
+    r.right - r.left
+}
+pub(super) fn height(r: RECT) -> i32 {
+    r.bottom - r.top
+}
+pub(super) fn at(x: i32, y: i32, w: i32, h: i32) -> RECT {
+    RECT {
+        left: x,
+        top: y,
+        right: x + w,
+        bottom: y + h,
+    }
+}
+pub(super) fn rect_of(h: HWND) -> Option<RECT> {
+    let mut rc = RECT::default();
+    unsafe {
+        GetWindowRect(h, &mut rc).ok()?;
+    }
+    Some(rc)
+}
+pub(super) fn pointer() -> POINT {
+    let mut p = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut p);
+    }
+    p
+}
+pub(super) fn display_for(displays: &[Display], p: POINT) -> usize {
+    displays
+        .iter()
+        .position(|d| {
+            p.x >= d.rect.left && p.x < d.rect.right && p.y >= d.rect.top && p.y < d.rect.bottom
+        })
+        .unwrap_or(0)
+}
+impl Display {
+    pub fn scale(self, s: &State) -> f32 {
+        self.scale_at(s.pref.scale)
+    }
+    fn scale_at(self, zoom: f32) -> f32 {
+        let cap = (width(self.rect) as f32 / 812.)
+            .min(height(self.rect) as f32 / 612.)
+            .max(0.35);
+        (self.dpi as f32 / 96. * zoom).min(cap)
+    }
+    pub fn apply(self, s: &mut State) {
+        s.dpi = self.dpi as f32 / 96.;
+        s.scale = self.scale(s);
+        s.screen = r(
+            0.,
+            0.,
+            width(self.rect) as f32 / s.scale,
+            height(self.rect) as f32 / s.scale,
+        );
+        s.display_size = s.screen;
+    }
+    pub fn local(self, x: i32, y: i32, scale: f32) -> Point {
+        pt(
+            (x - self.rect.left) as f32 / scale,
+            (y - self.rect.top) as f32 / scale,
+        )
+    }
+    pub fn logical(self, rc: RECT, scale: f32) -> Rect {
+        let pos = self.local(rc.left, rc.top, scale);
+        r(
+            pos.x,
+            pos.y,
+            width(rc) as f32 / scale,
+            height(rc) as f32 / scale,
+        )
+    }
+    pub fn device(self, b: Rect, scale: f32) -> RECT {
+        at(
+            self.rect.left + (b.x * scale).round() as i32,
+            self.rect.top + (b.y * scale).round() as i32,
+            (b.w * scale).round() as i32,
+            (b.h * scale).round() as i32,
+        )
+    }
+}
+unsafe extern "system" fn collect(h: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> BOOL {
+    unsafe {
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(h, &mut info).as_bool()
+            && width(info.rcMonitor) > 0
+            && height(info.rcMonitor) > 0
+        {
+            let (mut dpi, mut y) = (96, 96);
+            let _ = GetDpiForMonitor(h, MDT_EFFECTIVE_DPI, &mut dpi, &mut y);
+            let displays = &mut *(data.0 as *mut Vec<Display>);
+            if !displays.iter().any(|d| d.rect == info.rcMonitor) {
+                displays.push(Display {
+                    rect: info.rcMonitor,
+                    dpi: dpi.clamp(60, 768),
+                    primary: info.dwFlags & MONITORINFOF_PRIMARY != 0,
+                });
+            }
+        }
+        true.into()
+    }
+}
+pub(super) fn enumerate() -> TestResult<Vec<Display>> {
+    let mut list: Vec<Display> = vec![];
+    unsafe {
+        EnumDisplayMonitors(
+            None,
+            None,
+            Some(collect),
+            LPARAM((&mut list as *mut _) as isize),
+        )
+        .ok()?;
+    }
+    list.sort_by_key(|d| (!d.primary, d.rect.left, d.rect.top));
+    if list.is_empty() {
+        return Err("Нет активного экрана".into());
+    }
+    Ok(list)
+}
+
+#[derive(PartialEq, Eq, Clone, Copy, Debug)]
+pub(super) enum Role {
+    Desktop,
+    Top,
+    Dock,
+    Overlay,
+    Client(App),
+    Notice,
+}
+use Role::*;
+impl Role {
+    pub fn bar(self) -> bool {
+        matches!(self, Top | Dock)
+    }
+    pub fn client(self) -> Option<App> {
+        if let Client(a) = self { Some(a) } else { None }
+    }
+    pub fn bounds(self, d: Display, s: &State) -> RECT {
+        self.bounds_at(d, s, d.scale(s))
+    }
+    fn backing(self, d: Display, s: &State) -> RECT {
+        self.bounds_at(d, s, d.scale_at(1.5))
+    }
+    fn bounds_at(self, d: Display, s: &State, scale: f32) -> RECT {
+        let r = d.rect;
+        let (x, y, w, h) = (r.left, r.top, width(r), height(r));
+        // Keep enough room for a magnified bouncing icon and its tooltip.
+        let zoom = if s.pref.enlarge { s.pref.zoom } else { 1. };
+        let tip = if s.pref.side == 0 { 49. } else { 375. };
+        let edge = ((s.pref.dock_size * (zoom + 0.73) + tip) * scale).ceil() as i32;
+        match self {
+            Top => at(x, y, w, (36. * scale).ceil() as i32),
+            Dock => match s.pref.side {
+                1 => at(x, y, edge.min(w), h),
+                2 => at(r.right - edge.min(w), y, edge.min(w), h),
+                _ => at(x, r.bottom - edge.min(h), w, edge.min(h)),
+            },
+            Notice => {
+                let nw = ((392. * scale).ceil() as i32).min(w);
+                at(r.right - nw, y, nw, ((154. * scale).ceil() as i32).min(h))
+            }
+            Client(app) => s.win(app).map(|win| d.device(win.b, scale)).unwrap_or(r),
+            _ => r,
+        }
+    }
+}
+struct Dib {
+    dc: HDC,
+    bitmap: HBITMAP,
+    prior: HGDIOBJ,
+    ptr: *mut u8,
+    w: i32,
+    h: i32,
+}
+impl Dib {
+    fn new(w: i32, h: i32) -> Result<Self> {
+        if w <= 0 || h <= 0 || w as i64 * h as i64 > 100_000_000 {
+            return Err(E_INVALIDARG.into());
+        }
+        unsafe {
+            let dc = CreateCompatibleDC(None);
+            if dc.is_invalid() {
+                return Err(Error::from_thread());
+            }
+            let mut ptr = std::ptr::null_mut();
+            let info = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: w,
+                    biHeight: -h,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let bitmap = match CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut ptr, None, 0)
+            {
+                Ok(b) => b,
+                Err(e) => {
+                    let _ = DeleteDC(dc);
+                    return Err(e);
+                }
+            };
+            let prior = SelectObject(dc, bitmap.into());
+            Ok(Self {
+                dc,
+                bitmap,
+                prior,
+                ptr: ptr.cast(),
+                w,
+                h,
+            })
+        }
+    }
+    fn paint(&self, h: HWND, c: &Canvas, rc: RECT) -> Result<()> {
+        unsafe {
+            let out =
+                std::slice::from_raw_parts_mut(self.ptr, self.w as usize * self.h as usize * 4);
+            c.copy_region(out, width(rc), height(rc), self.w)?;
+            let alpha = BLENDFUNCTION {
+                BlendOp: AC_SRC_OVER as u8,
+                SourceConstantAlpha: 255,
+                AlphaFormat: AC_SRC_ALPHA as u8,
+                ..Default::default()
+            };
+            UpdateLayeredWindow(
+                h,
+                None,
+                Some(&POINT {
+                    x: rc.left,
+                    y: rc.top,
+                }),
+                Some(&SIZE {
+                    cx: width(rc),
+                    cy: height(rc),
+                }),
+                Some(self.dc),
+                Some(&POINT::default()),
+                COLORREF(0),
+                Some(&alpha),
+                ULW_ALPHA,
+            )
+        }
+    }
+}
+impl Drop for Dib {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = SelectObject(self.dc, self.prior);
+            let _ = DeleteObject(self.bitmap.into());
+            let _ = DeleteDC(self.dc);
+        }
+    }
+}
+#[derive(Default)]
+struct Map {
+    hits: Vec<Hit>,
+    areas: Vec<Area>,
+    draw: Rect,
+}
+struct Motion {
+    amount: f32,
+    visible: f32,
+    hover: f32,
+    tick: Instant,
+    area: Rect,
+    items: Vec<(Icon, Rect)>,
+}
+impl Motion {
+    fn init(s: &State) -> Self {
+        Self {
+            amount: 0.,
+            visible: if s.pref.hide { 0. } else { 1. },
+            hover: 0.,
+            tick: Instant::now(),
+            area: Rect::default(),
+            items: vec![],
+        }
+    }
+    fn load(&self, s: &mut State) {
+        s.dock_amount = self.amount;
+        s.dock_visible = self.visible;
+        s.dock_hover = self.hover;
+        s.tick = self.tick;
+        s.dock_area = self.area;
+        s.dock_items.clone_from(&self.items);
+    }
+    fn save(&mut self, s: &State) {
+        self.amount = s.dock_amount;
+        self.visible = s.dock_visible;
+        self.hover = s.dock_hover;
+        self.tick = s.tick;
+        self.area = s.dock_area;
+        self.items.clone_from(&s.dock_items);
+    }
+}
+pub(super) struct View {
+    pub hwnd: HWND,
+    pub role: Role,
+    pub display: usize,
+    pub rc: RECT,
+    pub scale: f32,
+    pub pointer: Point,
+    pub hover: Act,
+    pub render: bool,
+    pub moving: bool,
+    pub visible: bool,
+    pub minimized: bool,
+    pub canvas: Canvas,
+    art: Art,
+    dib: Option<Dib>,
+    map: Map,
+    motion: Motion,
+    registered: bool,
+    claim: Option<(u32, RECT)>,
+    sent: Option<(u32, RECT)>,
+}
+impl Drop for View {
+    fn drop(&mut self) {
+        self.release();
+        MIN_SIZE.with_borrow_mut(|v| v.retain(|(h, _)| *h != self.hwnd));
+        unsafe {
+            let _ = DestroyWindow(self.hwnd);
+        }
+    }
+}
+impl View {
+    pub fn create(role: Role, index: usize, d: Display, s: &State, art: &Art) -> Result<Self> {
+        let rc = role.bounds(d, s);
+        let (w, h) = (width(rc).max(1), height(rc).max(1));
+        let (class, title, ex, style) = match role {
+            Desktop => (
+                WALL_CLASS,
+                "Luma Desktop",
+                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                WS_POPUP,
+            ),
+            Client(a) => (
+                CLIENT_CLASS,
+                a.title(s.en()),
+                WS_EX_APPWINDOW,
+                WS_POPUP
+                    | WS_SYSMENU
+                    | WS_MINIMIZEBOX
+                    | if a.fixed() {
+                        WINDOW_STYLE(0)
+                    } else {
+                        WS_THICKFRAME | WS_MAXIMIZEBOX
+                    },
+            ),
+            Overlay => (
+                PANEL_CLASS,
+                "Luma Launcher",
+                WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TOPMOST,
+                WS_POPUP,
+            ),
+            _ => (
+                PANEL_CLASS,
+                match role {
+                    Top => "Luma Menu",
+                    Dock => "Luma Dock",
+                    _ => "Luma Notification",
+                },
+                WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
+                WS_POPUP,
+            ),
+        };
+        let hwnd = unsafe {
+            CreateWindowExW(
+                ex,
+                class,
+                &HSTRING::from(title),
+                style,
+                rc.left,
+                rc.top,
+                w,
+                h,
+                None,
+                None,
+                Some(GetModuleHandleW(None)?.into()),
+                None,
+            )?
+        };
+        let setup = (|| -> Result<_> {
+            let layer = ex.contains(WS_EX_LAYERED);
+            let capacity = if layer { role.backing(d, s) } else { rc };
+            let (w, h) = (width(capacity).max(1), height(capacity).max(1));
+            let c = if layer {
+                Canvas::new(None, w as u32, h as u32)?
+            } else {
+                Canvas::shell(hwnd, w as u32, h as u32)?
+            };
+            let gpu = Self::art_for(role, art, &c)?;
+            let dib = if layer { Some(Dib::new(w, h)?) } else { None };
+            Ok((c, gpu, dib))
+        })();
+        let (canvas, art, dib) = match setup {
+            Ok(a) => a,
+            Err(e) => {
+                unsafe {
+                    let _ = DestroyWindow(hwnd);
+                }
+                return Err(e);
+            }
+        };
+        let mut out = Self {
+            hwnd,
+            role,
+            display: index,
+            rc,
+            scale: d.scale(s),
+            pointer: pt(-999., -999.),
+            hover: Act::None,
+            render: true,
+            moving: false,
+            visible: false,
+            minimized: false,
+            canvas,
+            art,
+            dib,
+            map: Map::default(),
+            motion: Motion::init(s),
+            registered: false,
+            claim: None,
+            sent: None,
+        };
+        if matches!(role, Client(Finder | Settings) | Desktop) && !TESTING.get() {
+            unsafe {
+                windows::Win32::UI::Shell::DragAcceptFiles(hwnd, true);
+            }
+        }
+        if let Client(a) = role {
+            out.minimum(a);
+            unsafe {
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_WINDOW_CORNER_PREFERENCE,
+                    (&DWMWCP_ROUND as *const DWM_WINDOW_CORNER_PREFERENCE).cast(),
+                    4,
+                );
+                let _ = SetWindowPos(
+                    hwnd,
+                    None,
+                    rc.left,
+                    rc.top,
+                    w,
+                    h,
+                    SWP_NOACTIVATE | SWP_NOZORDER | SWP_FRAMECHANGED,
+                );
+            }
+        }
+        Ok(out)
+    }
+    fn art_for(role: Role, art: &Art, c: &Canvas) -> Result<Art> {
+        art.for_window(
+            c,
+            matches!(role, Desktop | Client(Settings | About)),
+            role == Client(Settings),
+        )
+    }
+    fn minimum(&mut self, app: App) {
+        let (w, h) = app.minimum();
+        let p = POINT {
+            x: (w * self.scale).ceil() as i32,
+            y: (h * self.scale).ceil() as i32,
+        };
+        MIN_SIZE.with_borrow_mut(|v| {
+            v.retain(|(h, _)| *h != self.hwnd);
+            v.push((self.hwnd, p))
+        });
+    }
+    pub fn set_scale(&mut self, scale: f32) {
+        if self.scale != scale {
+            self.scale = scale;
+            if let Client(a) = self.role {
+                self.minimum(a);
+            }
+            self.render = true;
+        }
+    }
+    pub fn change_rect(&mut self, rc: RECT, d: Display, s: &State, art: &Art) -> Result<()> {
+        let scale = d.scale(s);
+        let (w, h) = (width(rc), height(rc));
+        if w <= 0 || h <= 0 {
+            return Ok(());
+        }
+        self.set_scale(scale);
+        if (width(self.rc), height(self.rc)) != (w, h) {
+            if let Some(dib) = &self.dib {
+                // Keep WIC targets, DirectWrite layouts and icon textures across
+                // all interface scales. Rebuild only for a larger Dock or rotation.
+                if dib.w < w || dib.h < h {
+                    let cap = self.role.backing(d, s);
+                    let (cw, ch) = (width(cap).max(w), height(cap).max(h));
+                    let c = Canvas::new(None, cw as u32, ch as u32)?;
+                    self.art = Self::art_for(self.role, art, &c)?;
+                    self.dib = Some(Dib::new(cw, ch)?);
+                    self.canvas = c;
+                }
+            } else {
+                self.canvas.resize(w as u32, h as u32)?;
+            }
+            self.render = true;
+        }
+        if rc != self.rc && self.dib.is_some() {
+            self.render = true;
+        }
+        self.rc = rc;
+        Ok(())
+    }
+    pub fn context(&mut self, s: &mut State, d: Display) {
+        d.apply(s);
+        if self.role.client().is_some() {
+            s.screen = r(
+                0.,
+                0.,
+                width(self.rc) as f32 / self.scale,
+                height(self.rc) as f32 / self.scale,
+            );
+        }
+        s.pointer = self.pointer;
+        s.hover = self.hover;
+        if matches!(self.role, Dock | Overlay) {
+            self.motion.load(s);
+        }
+        self.swap_map(s);
+    }
+    fn swap_map(&mut self, s: &mut State) {
+        std::mem::swap(&mut self.map.hits, &mut s.hits);
+        std::mem::swap(&mut self.map.areas, &mut s.areas);
+        std::mem::swap(&mut self.map.draw, &mut s.draw_area);
+    }
+    pub fn finish(&mut self, s: &mut State) {
+        self.pointer = s.pointer;
+        self.hover = s.hover;
+        if matches!(self.role, Dock | Overlay) {
+            self.motion.save(s);
+        }
+        self.swap_map(s);
+    }
+    pub fn dock_context(&self, s: &mut State) {
+        self.motion.load(s);
+    }
+    pub fn hits(&self) -> &[Hit] {
+        &self.map.hits
+    }
+    pub fn client_point(&self, p: POINT, d: Display) -> Point {
+        if self.role.client().is_some() {
+            pt(p.x as f32 / self.scale, p.y as f32 / self.scale)
+        } else {
+            d.local(p.x + self.rc.left, p.y + self.rc.top, self.scale)
+        }
+    }
+    pub fn update_frame(&mut self, src: &Art, pixels: &crate::assets::Pixels) -> Result<()> {
+        if self.art.outdated(src) {
+            self.art = Self::art_for(self.role, src, &self.canvas)?;
+        }
+        self.art.update_frame(&self.canvas, pixels)?;
+        self.render = true;
+        Ok(())
+    }
+    pub fn paint(&mut self, s: &mut State, d: Display, src: &Art) -> Result<()> {
+        if self.art.outdated(src) {
+            self.art = Self::art_for(self.role, src, &self.canvas)?;
+        }
+        self.context(s, d);
+        s.animating = false;
+        if matches!(self.role, Dock | Overlay) {
+            s.arrange_dock();
+            self.moving = s.animating;
+        }
+        let dock_preview = self.role == Client(Settings) && s.settings.page == Page::Dock;
+        if dock_preview || !matches!(self.role, Top | Notice | Client(Settings)) {
+            if self.art.extra.len() > 360 {
+                self.art.extra.retain(|k, _| !k.starts_with("file:"));
+            }
+            if self.role == Dock || dock_preview {
+                let count = if dock_preview { 8 } else { s.dock_items.len() };
+                for &(icon, _) in s.dock_items.iter().take(count) {
+                    let key = match icon {
+                        Icon::Link(i) => s.programs.get(i).map(|l| &l.key),
+                        Icon::Task(h) => s.tasks.iter().find(|t| t.hwnd == h).map(|t| &t.file),
+                        _ => None,
+                    };
+                    if let Some(k) = key {
+                        self.art.sync_texture(&self.canvas, src, k)?;
+                    }
+                }
+            } else {
+                for key in src.extra_src.keys() {
+                    if key.starts_with("file:")
+                        == matches!(
+                            self.role,
+                            Desktop | Client(Finder | Photos | Music | Videos)
+                        )
+                        || self.role == Overlay
+                    {
+                        self.art.sync_texture(&self.canvas, src, key)?;
+                    }
+                }
+            }
+            if let Client(Preview) = self.role {
+                if let Some((key, px)) = &src.photo_src {
+                    if self.art.photo.as_ref().is_none_or(|(k, _)| k != key) {
+                        self.art.photo = Some((key.clone(), px.upload(&self.canvas)?));
+                    }
+                } else {
+                    self.art.photo = None
+                }
+            }
+        }
+        let c = &self.canvas;
+        let origin = d.local(self.rc.left, self.rc.top, s.scale);
+        if self.role.bar() {
+            s.hits = ui::edge(s, c, &self.art, self.role == Top, origin);
+        } else {
+            c.begin(s.scale);
+            let scene = match self.role {
+                Desktop => ui::Scene::Wallpaper(d.primary),
+                Client(app) => ui::Scene::Client(app),
+                Overlay => ui::Scene::Overlay,
+                _ => {
+                    c.clear_alpha();
+                    c.transform(1., origin, pt(0., 0.));
+                    ui::Scene::Toast
+                }
+            };
+            ui::scene(s, c, &self.art, scene);
+            c.reset();
+        }
+        c.end()?;
+        if let Some(ref dib) = self.dib {
+            dib.paint(self.hwnd, c, self.rc)?;
+        }
+        self.render = false;
+        for i in 0..s.areas.len() {
+            let a = s.areas[i];
+            if s.offset(a.zone) > a.max {
+                s.set_offset(a.zone, a.max);
+                self.render = true;
+            }
+        }
+        s.prepare_icons();
+        self.finish(s);
+        Ok(())
+    }
+
+    pub fn show(&mut self, on: bool) {
+        if TESTING.get() {
+            self.visible = on;
+            return;
+        }
+        unsafe {
+            let was = IsWindowVisible(self.hwnd).as_bool();
+            if on && !was {
+                let z = match self.role {
+                    Desktop => HWND_BOTTOM,
+                    Client(_) => HWND_TOP,
+                    _ => HWND_TOPMOST,
+                };
+                let _ = SetWindowPos(
+                    self.hwnd,
+                    Some(z),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW | SWP_NOACTIVATE,
+                );
+                if matches!(self.role, Desktop | Client(_)) {
+                    self.render = true
+                }
+            } else if !on && was {
+                let _ = ShowWindow(self.hwnd, SW_HIDE);
+            }
+        }
+        self.visible = on;
+    }
+    pub fn front(&self) {
+        if TESTING.get() {
+            return;
+        }
+        unsafe {
+            if IsIconic(self.hwnd).as_bool() {
+                let _ = ShowWindow(self.hwnd, SW_RESTORE);
+            }
+            let _ = SetForegroundWindow(self.hwnd);
+            let _ = SetFocus(Some(self.hwnd));
+        }
+    }
+    pub fn place_client(&mut self, r: RECT) {
+        if self.role.client().is_some() && self.rc != r {
+            unsafe {
+                let _ = SetWindowPos(
+                    self.hwnd,
+                    None,
+                    r.left,
+                    r.top,
+                    width(r),
+                    height(r),
+                    SWP_NOACTIVATE | SWP_NOZORDER,
+                );
+            }
+        }
+    }
+    fn data(&self) -> APPBARDATA {
+        APPBARDATA {
+            cbSize: size_of::<APPBARDATA>() as u32,
+            hWnd: self.hwnd,
+            uCallbackMessage: APPBAR_MESSAGE,
+            ..Default::default()
+        }
+    }
+    pub fn reset_claim(&mut self) {
+        self.registered = false;
+        self.claim = None;
+        self.sent = None;
+    }
+    pub fn release(&mut self) {
+        if self.registered {
+            unsafe {
+                SHAppBarMessage(ABM_REMOVE, &mut self.data());
+            }
+        }
+        self.reset_claim();
+    }
+    pub fn reserve(&mut self, d: Display, s: &State, force: bool) {
+        if !self.role.bar() || TESTING.get() {
+            return;
+        }
+        if self.role == Dock && s.pref.hide {
+            self.release();
+            return;
+        }
+        let top = self.role == Top;
+        let side = if top {
+            ABE_TOP
+        } else {
+            match s.pref.side {
+                1 => ABE_LEFT,
+                2 => ABE_RIGHT,
+                _ => ABE_BOTTOM,
+            }
+        };
+        let thick = if top {
+            35.
+        } else {
+            (self.motion.area.w.min(self.motion.area.h) + 11.).max(48.)
+        };
+        let t = (self.scale * thick).ceil() as i32;
+        let mut rc = d.rect;
+        match side {
+            ABE_TOP => rc.bottom = rc.top + t,
+            ABE_LEFT => rc.right = rc.left + t,
+            ABE_RIGHT => rc.left = rc.right - t,
+            _ => rc.top = rc.bottom - t,
+        }
+        let mut data = self.data();
+        if !self.registered {
+            self.registered = unsafe { SHAppBarMessage(ABM_NEW, &mut data) != 0 };
+            if !self.registered {
+                return;
+            }
+        }
+        if !force && self.claim == Some((side, rc)) {
+            return;
+        }
+        data.uEdge = side;
+        data.rc = rc;
+        unsafe {
+            SHAppBarMessage(ABM_QUERYPOS, &mut data);
+        }
+        // Explorer can keep a 48px reservation even while its taskbar is
+        // hidden. Request only the uncovered part, never reserve it twice.
+        match side {
+            ABE_TOP => data.rc.bottom = rc.bottom.max(data.rc.top),
+            ABE_LEFT => data.rc.right = rc.right.max(data.rc.left),
+            ABE_RIGHT => data.rc.left = rc.left.min(data.rc.right),
+            _ => data.rc.top = rc.top.min(data.rc.bottom),
+        }
+        if self.sent != Some((side, data.rc)) {
+            self.sent = Some((side, data.rc));
+            unsafe {
+                SHAppBarMessage(ABM_SETPOS, &mut data);
+            }
+        }
+        self.claim = Some((side, rc));
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn retained_layers_cover_all_scales_and_orientations() {
+        let mut s = crate::showcase::fixture();
+        s.shell = true;
+        for (w, h, dpi) in [
+            (1366, 768, 96),
+            (1920, 1080, 120),
+            (1080, 1920, 144),
+            (3840, 2160, 192),
+        ] {
+            let d = Display {
+                rect: at(-w, -80, w, h),
+                dpi,
+                primary: false,
+            };
+            for side in [0, 1, 2] {
+                s.pref.side = side;
+                for role in [Top, Dock, Notice] {
+                    let cap = role.backing(d, &s);
+                    for size in 16..=30 {
+                        s.pref.scale = size as f32 / 20.;
+                        let rc = role.bounds(d, &s);
+                        assert!(width(rc) <= width(cap) && height(rc) <= height(cap));
+                        assert!(rc.left >= d.rect.left && rc.right <= d.rect.right);
+                        assert!(rc.top >= d.rect.top && rc.bottom <= d.rect.bottom);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn signed_monitor_origins_and_fractional_scaling() {
+        let displays = [
+            Display {
+                rect: at(0, 0, 1920, 1080),
+                primary: true,
+                dpi: 96,
+            },
+            Display {
+                rect: at(-2560, -400, 2560, 1440),
+                primary: false,
+                dpi: 144,
+            },
+        ];
+        assert_eq!(display_for(&displays, POINT { x: -1, y: -20 }), 1);
+        assert_eq!(display_for(&displays, POINT { x: 0, y: 10 }), 0);
+        let b = r(141., 91., 642., 521.);
+        let px = displays[1].device(b, 1.5);
+        assert!(px.left < 0);
+        let back = displays[1].logical(px, 1.5);
+        assert!(back.mid().distance(b.mid()) < 0.75);
+    }
+}

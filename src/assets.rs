@@ -1,0 +1,460 @@
+//! Textures and CPU-side copies. The supplied PNG is the atlas, not a screenshot
+//! displayed under the controls. Every icon and surface is composited separately.
+use crate::{geom::*, paint::*};
+use std::{collections::HashMap, path::Path};
+use windows::{
+    Win32::{
+        Foundation::{E_INVALIDARG, GENERIC_READ},
+        Graphics::Imaging::*,
+        System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
+    },
+    core::{HSTRING, Result},
+};
+
+#[derive(Clone)]
+pub struct Pixels {
+    pub w: u32,
+    pub h: u32,
+    pub bgra: Vec<u8>,
+}
+impl Pixels {
+    pub fn upload(&self, c: &Canvas) -> Result<Bitmap> {
+        c.upload(self.w, self.h, &self.bgra)
+    }
+    pub fn generate(w: u32, h: u32, mut f: impl FnMut(u32, u32) -> [u8; 4]) -> Self {
+        let mut bgra = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                bgra.extend_from_slice(&f(x, y));
+            }
+        }
+        Self { w, h, bgra }
+    }
+    pub fn blur(&self) -> Self {
+        // Blur a reduced texture only when the wallpaper changes.
+        use image::imageops::{blur, thumbnail};
+        let src =
+            image::ImageBuffer::<image::Rgba<u8>, &[u8]>::from_raw(self.w, self.h, &self.bgra)
+                .unwrap();
+        let w = self.w.min(288);
+        let h = ((self.h as f32 * w as f32 / self.w as f32).round() as u32).clamp(1, 320);
+        let mini = thumbnail(&src, w, h);
+        Self {
+            w,
+            h,
+            bgra: blur(&mini, 5.2).into_raw(),
+        }
+    }
+}
+
+pub fn load_photo(path: &Path, max_side: u32) -> Result<Pixels> {
+    unsafe {
+        let fac: IWICImagingFactory =
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+        let decoder = fac.CreateDecoderFromFilename(
+            &HSTRING::from(path.as_os_str()),
+            None,
+            GENERIC_READ,
+            WICDecodeMetadataCacheOnDemand,
+        )?;
+        let frame = decoder.GetFrame(0)?;
+        let (mut w, mut h) = (0, 0);
+        frame.GetSize(&mut w, &mut h)?;
+        if w == 0 || h == 0 || u64::from(w) * u64::from(h) > 180_000_000 {
+            return Err(E_INVALIDARG.into());
+        }
+        let converter = fac.CreateFormatConverter()?;
+        if w.max(h) > max_side {
+            let k = max_side as f32 / w.max(h) as f32;
+            w = ((w as f32 * k).round() as u32).max(1);
+            h = ((h as f32 * k).round() as u32).max(1);
+            let scaler = fac.CreateBitmapScaler()?;
+            scaler.Initialize(&frame, w, h, WICBitmapInterpolationModeFant)?;
+            converter.Initialize(
+                &scaler,
+                &GUID_WICPixelFormat32bppPBGRA,
+                WICBitmapDitherTypeNone,
+                None,
+                0.,
+                WICBitmapPaletteTypeCustom,
+            )?;
+        } else {
+            converter.Initialize(
+                &frame,
+                &GUID_WICPixelFormat32bppPBGRA,
+                WICBitmapDitherTypeNone,
+                None,
+                0.,
+                WICBitmapPaletteTypeCustom,
+            )?;
+        }
+        let mut bgra = vec![0u8; (w * h * 4) as usize];
+        converter.CopyPixels(std::ptr::null(), 4 * w, &mut bgra)?;
+        Ok(Pixels { w, h, bgra })
+    }
+}
+
+fn wallpaper(atlas: &image::RgbImage) -> Pixels {
+    // Leave the middle untouched; the very top and foot sample only clean
+    // wallpaper texels. This also works with the Dock hidden or on the side.
+    Pixels::generate(1610, 1046, |x, y| {
+        let fy = y as f32;
+        let fx = x as f32;
+        if y <= 875 {
+            // Interpolate only under the two menu clusters. This preserves
+            // the thin diagonal highlight that reaches the very top edge.
+            if (6..=28).contains(&y) && (x <= 414 || x >= 1292) {
+                let a = atlas.get_pixel(x, 5).0;
+                let b = atlas.get_pixel(x, 29).0;
+                let sample =
+                    |i: usize| lerp(a[i] as f32, b[i] as f32, (fy - 5.) / 24.).round() as u8;
+                return [sample(2), sample(1), sample(0), 255];
+            }
+            let [r, g, b] = atlas.get_pixel(x, y).0;
+            return [b, g, r, 255];
+        }
+        let foot = ((fx - 74.) / 14.).min((1537. - fx) / 14.).clamp(0., 1.);
+        let sy = fy - 86. * ((fy - 875.) / 170.).powi(2) * foot;
+        let depth = (fy - sy).max(0.);
+        let shift = (depth * (0.28 - 0.0019 * depth)) * ((fx - 130.) / 290.).clamp(0., 1.);
+        let sample_x = (fx + shift).clamp(1., 1608.);
+        let sx = sample_x as u32;
+        let a = atlas.get_pixel(sx, sy as u32).0;
+        let b = atlas.get_pixel(sx, (sy as u32 + 1).min(1045)).0;
+        let u = atlas.get_pixel(sx + 1, sy as u32).0;
+        let v = atlas.get_pixel(sx + 1, (sy as u32 + 1).min(1045)).0;
+        let get = |i: usize| {
+            lerp(
+                lerp(a[i] as f32, b[i] as f32, sy.fract()),
+                lerp(u[i] as f32, v[i] as f32, sy.fract()),
+                sample_x.fract(),
+            )
+            .round() as u8
+        };
+        [get(2), get(1), get(0), 255]
+    })
+}
+const ICON_X: [u32; 23] = [
+    107, 162, 218, 273, 328, 384, 439, 494, 550, 605, 661, 716, 771, 827, 882, 937, 993, 1048,
+    1104, 1159, 1214, 1270, 1325,
+];
+fn icon(atlas: &image::RgbImage, i: usize) -> Pixels {
+    use image::imageops::{FilterType, crop_imm, resize};
+    // Reconstruct a larger, antialiased texture for HiDPI, Launchpad and
+    // magnification. Re-evaluate the silhouette at the destination scale.
+    const K: u32 = 3;
+    let image = crop_imm(atlas, ICON_X[i], 983, 42, 42);
+    let high = resize(&*image, 42 * K, 42 * K, FilterType::Lanczos3);
+    Pixels::generate(42 * K, 42 * K, |x, y| {
+        let [r, g, b] = high.get_pixel(x, y).0;
+        let dx = (((x as f32 + 0.5) / K as f32 - 21.).abs() - 10.65).max(0.);
+        let dy = (((y as f32 + 0.5) / K as f32 - 21.).abs() - 10.65).max(0.);
+        let a = ((10.22 - dx.hypot(dy)) * K as f32 + 0.5).clamp(0., 1.);
+        [
+            (b as f32 * a) as u8,
+            (g as f32 * a) as u8,
+            (r as f32 * a) as u8,
+            (255. * a) as u8,
+        ]
+    })
+}
+fn apple(atlas: &image::RgbImage) -> Pixels {
+    Pixels::generate(18, 20, |x, y| {
+        let b = atlas.get_pixel(19 + x, 7 + y).0[2] as f32;
+        let a = ((b - 83.) * 1.5).clamp(0., 255.) as u8;
+        [a, a, a, a]
+    })
+}
+pub fn landscape(id: usize, w: u32, h: u32) -> Pixels {
+    // A set of original flowing, layered backgrounds. Noise breaks up banding.
+    let palettes = [
+        [
+            0x27177b, 0x98cfff, 0xe5c5ff, 0x7265fb, 0x292cb7, 0x171444, 0x595edc,
+        ],
+        [
+            0x014a79, 0xacfff0, 0xd4f5fa, 0x02accd, 0x01549f, 0x02345b, 0x008589,
+        ],
+        [
+            0x743c8d, 0xffc98b, 0xffe1b4, 0xfa7559, 0xb33565, 0x4d1f61, 0x291841,
+        ],
+        [
+            0x090b18, 0x595e74, 0xb6bbd0, 0x373c54, 0x17182e, 0x050811, 0x32374a,
+        ],
+    ];
+    let pal = palettes[id.saturating_sub(1) % palettes.len()].map(rgb);
+    let mut seed = 18321u32;
+    Pixels::generate(w, h, |ix, iy| {
+        let x = ix as f32 / w as f32;
+        let y = iy as f32 / h as f32;
+        let a = (x * 5.5 + id as f32).sin();
+        let b = (x * 7.2 + 1.7).cos();
+        let mut color = pal[0].mix(pal[1], (y * 1.33 + 0.34 * x + 0.15 * a).clamp(0., 1.));
+        let glow = ((x - 0.68) * 1.6).hypot(y - 0.4);
+        color = color.mix(pal[2], 0.58 * (1. - glow * 2.).max(0.).powi(2));
+        if id == 3 && glow < 0.1 {
+            color = color.mix(rgb(0xffefce), ((0.1 - glow) * h as f32).min(1.));
+        }
+        let layers = [
+            0.42 + 0.12 * a + 0.09 * b,
+            0.50 + 0.2 * (x * 4. - 0.55).sin() + 0.07 * b,
+            0.78 + 0.17 * a - 0.2 * x,
+            0.80 + 0.15 * b - 0.12 * a,
+        ];
+        for (i, s) in layers.into_iter().enumerate() {
+            let t = y - s;
+            let tone = pal[i + 3].mix(pal[(i + 4).min(6)], (t * 2.4 + 0.25 * x).clamp(0., 1.));
+            let tone = tone.mix(
+                pal[2],
+                (1. - t.abs() * 3.).max(0.).powi(4) * (0.13 + 0.22 * x),
+            );
+            let edge = (t * h as f32 + 0.5).clamp(0., 1.);
+            color = color.mix(tone, edge);
+        }
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        let noise = ((seed >> 24) as f32 / 255. - 0.5) * 3.;
+        let v = |sh: u32| ((((color.0 >> sh) & 255) as f32 + noise).clamp(0., 255.)) as u8;
+        [v(0), v(8), v(16), 255]
+    })
+}
+
+// The original Dock material is sampled only in gaps between glyphs.
+// Interpolating the palette keeps the tint when the shelf changes width.
+fn silk_palette(src: &image::RgbImage) -> Pixels {
+    let mut stops = vec![103];
+    for x in ICON_X.windows(2) {
+        stops.push((x[0] + 42 + x[1]) / 2);
+    }
+    stops.extend([1375, 1395, 1456, 1507]);
+    Pixels::generate(403, 17, |u, v| {
+        let x = (u * 4).clamp(103, 1507);
+        let y = (973 + v * 4).min(1036);
+        let i = stops.partition_point(|&k| k < x).clamp(1, stops.len() - 1);
+        let (l, r) = (stops[i - 1], stops[i]);
+        let t = (x - l) as f32 / (r - l) as f32;
+        let sample = |sx: u32, ch: usize| {
+            (0..3)
+                .map(|n| src.get_pixel(sx + n - 1, y).0[ch] as f32)
+                .sum::<f32>()
+                / 3.
+        };
+        let v = |i: usize| lerp(sample(l, i), sample(r, i), t).round() as u8;
+        [v(2), v(1), v(0), 255]
+    })
+}
+struct Small {
+    icons: Vec<Pixels>,
+    logo: Pixels,
+    silk: Pixels,
+    original_frost: Pixels,
+    original: std::rc::Rc<Pixels>,
+    thumbs: Vec<Pixels>,
+}
+pub struct Art {
+    source: std::rc::Rc<Pixels>,
+    pub photo_src: Option<(String, Pixels)>,
+    small: std::rc::Rc<Small>,
+    pub extra_src: HashMap<String, Pixels>,
+    pub frost_src: Pixels,
+    pub silk: Bitmap,
+    pub wall: Bitmap,
+    pub frost: Bitmap,
+    pub samples: Vec<Bitmap>,
+    pub logo: Bitmap,
+    pub icons: Vec<Bitmap>,
+    pub extra: HashMap<String, Bitmap>,
+    pub photo: Option<(String, Bitmap)>,
+    pub wall_id: usize,
+}
+impl Art {
+    pub fn new(c: &Canvas, wall_id: usize, custom: &str) -> Result<Self> {
+        let atlas = image::load_from_memory(include_bytes!("../assets/reference.png"))
+            .expect("bundled atlas")
+            .to_rgb8();
+        let pixels = wallpaper(&atlas);
+        let frost_src = pixels.blur();
+        let small = std::rc::Rc::new(Small {
+            original_frost: frost_src.clone(),
+            original: std::rc::Rc::new(pixels),
+            thumbs: (1..5).map(|i| landscape(i, 232, 138)).collect(),
+            icons: (0..23).map(|i| icon(&atlas, i)).collect(),
+            logo: apple(&atlas),
+            silk: silk_palette(&atlas),
+        });
+        let silk = small.silk.upload(c)?;
+        let icons = small
+            .icons
+            .iter()
+            .map(|v| v.upload(c))
+            .collect::<Result<_>>()?;
+        let logo = small.logo.upload(c)?;
+        let wall = small.original.upload(c)?;
+        let frost = frost_src.upload(c)?;
+        let mut samples = vec![wall.clone()];
+        for thumb in &small.thumbs {
+            samples.push(thumb.upload(c)?);
+        }
+        let mut this = Self {
+            source: small.original.clone(),
+            photo_src: None,
+            silk,
+            small,
+            extra_src: HashMap::new(),
+            frost_src,
+            wall,
+            frost,
+            samples,
+            logo,
+            icons,
+            extra: HashMap::new(),
+            photo: None,
+            wall_id: 0,
+        };
+        if wall_id > 0 {
+            let _ = this.select(c, wall_id, custom);
+        }
+        Ok(this)
+    }
+    pub fn strip(&self, c: &Canvas) -> Result<Self> {
+        let icons = self
+            .small
+            .icons
+            .iter()
+            .map(|v| v.upload(c))
+            .collect::<Result<_>>()?;
+        let logo = self.small.logo.upload(c)?;
+        let frost = self.frost_src.upload(c)?;
+        Ok(Self {
+            silk: self.small.silk.upload(c)?,
+            source: self.source.clone(),
+            photo_src: None,
+            small: self.small.clone(),
+            extra_src: HashMap::new(),
+            frost_src: self.frost_src.clone(),
+            wall: frost.clone(),
+            frost,
+            icons,
+            logo,
+            samples: Vec::new(),
+            extra: HashMap::new(),
+            photo: None,
+            wall_id: self.wall_id,
+        })
+    }
+    pub fn for_window(&self, c: &Canvas, full: bool, settings: bool) -> Result<Self> {
+        let mut out = self.strip(c)?;
+        if full {
+            out.wall = self.source.upload(c)?;
+        }
+        if settings {
+            out.samples.push(if self.wall_id == 0 {
+                out.wall.clone()
+            } else {
+                self.small.original_frost.upload(c)?
+            });
+            for p in &self.small.thumbs {
+                out.samples.push(p.upload(c)?);
+            }
+        }
+        Ok(out)
+    }
+    pub fn outdated(&self, host: &Art) -> bool {
+        !std::rc::Rc::ptr_eq(&self.source, &host.source)
+    }
+    pub fn sync_texture(&mut self, c: &Canvas, host: &Art, key: &str) -> Result<()> {
+        if !self.extra.contains_key(key)
+            && let Some(px) = host.extra_src.get(key)
+        {
+            self.extra.insert(key.to_owned(), px.upload(c)?);
+        }
+        Ok(())
+    }
+    pub fn poster(&mut self, c: &Canvas, pixels: Pixels) -> Result<()> {
+        let wall = pixels.upload(c)?;
+        let frost_src = pixels.blur();
+        let frost = frost_src.upload(c)?;
+        self.frost_src = frost_src;
+        self.frost = frost;
+        self.wall = wall;
+        self.source = std::rc::Rc::new(pixels);
+        self.wall_id = 5;
+        Ok(())
+    }
+    pub fn update_frame(&mut self, c: &Canvas, px: &Pixels) -> Result<()> {
+        let size = unsafe { self.wall.GetPixelSize() };
+        if size.width == px.w && size.height == px.h && self.wall_id == 5 {
+            unsafe {
+                self.wall
+                    .CopyFromMemory(None, px.bgra.as_ptr().cast(), px.w * 4)
+            }?;
+        } else {
+            self.wall = px.upload(c)?;
+        }
+        Ok(())
+    }
+    pub fn select(&mut self, c: &Canvas, id: usize, path: &str) -> Result<()> {
+        if id == 0 {
+            let frost = self.small.original_frost.upload(c)?;
+            self.frost_src = self.small.original_frost.clone();
+            self.frost = frost;
+            self.wall = self.samples[0].clone();
+            self.source = self.small.original.clone();
+            self.wall_id = 0;
+            return Ok(());
+        }
+        let pixels = match id {
+            1..=4 => landscape(id, 1920, 1200),
+            _ => load_photo(Path::new(path), 3840)?,
+        };
+        let wall = pixels.upload(c)?;
+        let frost_src = pixels.blur();
+        let frost = frost_src.upload(c)?;
+        self.frost_src = frost_src;
+        self.frost = frost;
+        self.wall = wall;
+        self.source = std::rc::Rc::new(pixels);
+        self.wall_id = id;
+        Ok(())
+    }
+    pub fn dock_frost(&self, c: &Canvas, screen: Rect, b: Rect, rad: f32, fit: u8, opacity: f32) {
+        if opacity <= 0. {
+            return;
+        }
+        let size = unsafe { self.frost.GetSize() };
+        let (x, y) = (screen.w / size.width, screen.h / size.height);
+        let bounds = match fit {
+            2 => screen,
+            1 => screen.centered(size.width * x.min(y), size.height * x.min(y)),
+            _ => screen.centered(size.width * x.max(y), size.height * x.max(y)),
+        };
+        let part = b.intersect(bounds);
+        if part.w <= 0. || part.h <= 0. {
+            return;
+        }
+        let (sx, sy) = (size.width / bounds.w, size.height / bounds.h);
+        let src = r(
+            (part.x - bounds.x) * sx,
+            (part.y - bounds.y) * sy,
+            part.w * sx,
+            part.h * sy,
+        );
+        c.mask(b, rad, 1.);
+        c.bitmap(&self.frost, part, Some(src), opacity);
+        c.unmask();
+    }
+    pub fn glass(&self, c: &Canvas, screen: Rect, b: Rect, rad: f32, fill: Color, opacity: f32) {
+        if opacity > 0. {
+            let size = unsafe { self.frost.GetSize() };
+            let k = (screen.w / size.width).max(screen.h / size.height);
+            let src = r(
+                (b.x - screen.cx()) / k + size.width * 0.5,
+                (b.y - screen.cy()) / k + size.height * 0.5,
+                b.w / k,
+                b.h / k,
+            );
+            c.mask(b, rad, 1.);
+            c.bitmap(&self.frost, b, Some(src), opacity);
+            c.unmask();
+        }
+        c.round(b, rad, fill);
+    }
+}

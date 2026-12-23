@@ -1,0 +1,907 @@
+use crate::{
+    assets::Art, data::*, files::*, geom::*, model::*, paint::Canvas, platform, showcase::fixture,
+    tools::*, ui,
+};
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+
+#[test]
+fn leap_year_and_month_navigation() {
+    let leap = Day {
+        y: 2024,
+        m: 2,
+        d: 29,
+    };
+    assert_eq!(leap.month_length(), 29);
+    assert_eq!(
+        leap.shift(12),
+        Day {
+            y: 2025,
+            m: 2,
+            d: 28
+        }
+    );
+    assert_eq!(Day { y: 1900, ..leap }.month_length(), 28);
+    assert_eq!(Day { y: 2000, ..leap }.month_length(), 29);
+    let jan = Day {
+        y: 2026,
+        m: 1,
+        d: 1,
+    };
+    assert_eq!(jan.wd(true), "Thu");
+    assert_eq!(jan.wd(false), "Чт");
+    assert_eq!(jan.grid(0).key(), "2025-12-29");
+    assert_eq!(jan.shift(-1).key(), "2025-12-01");
+    for month in 0..1200 {
+        let day = jan.shift(month);
+        for i in 0..42 {
+            let d = day.grid(i);
+            assert!(d.d > 0 && d.d <= d.month_length());
+            assert_eq!(d.weekday(), i as usize % 7);
+        }
+    }
+}
+#[test]
+fn clocks_in_both_languages() {
+    let mut n = fixture().time;
+    assert_eq!(n.day.short(true), "Wed Apr 1");
+    assert_eq!(n.clock(false, false), "9:41 AM");
+    n.h = 12;
+    assert_eq!(n.clock(false, true), "12:41:00 PM");
+    n.h = 0;
+    assert_eq!(n.clock(false, false), "12:41 AM");
+    assert_eq!(n.clock(true, false), "00:41");
+    assert_eq!(duration(Duration::from_secs(3672), false), "01:01:12");
+}
+#[test]
+fn calc_precedence_operators_and_invalid_input() {
+    for (expr, expected) in [
+        ("2 + 3 * 5", 17.),
+        ("2×(4+6)", 20.),
+        ("-2÷(-4)", 0.5),
+        ("-20%*60", -12.),
+        ("3.25+2,75", 6.),
+        ("10 - 7 - 2", 1.),
+    ] {
+        assert_eq!(calculate(expr), Some(expected), "{expr}");
+    }
+    for expr in [
+        "", "3 / 0", "1..8", "1=2", "word", "9*(2+3", "((()))", "1-", "1)", "()5",
+    ] {
+        assert!(calculate(expr).is_none(), "{expr}");
+    }
+    let mut calc = Calc::default();
+    for key in ["1", "2", "×", "8", "="] {
+        calc.key(key);
+    }
+    assert_eq!(calc.display(), "96");
+    calc.key("±");
+    assert_eq!(calc.display(), "-96");
+    calc.key("AC");
+    assert_eq!(calc.display(), "0");
+}
+#[test]
+fn editor_handles_surrogate_pairs_and_undo() {
+    let input = "Один🌤два";
+    assert_eq!(previous(input, "Один🌤".len()), "Один".len());
+    assert_eq!(next(input, "Один".len()), "Один🌤".len());
+    assert_eq!(utf8pos(input, 6), "Один🌤".len());
+    let mut e = Editor::default();
+    e.focus(Field::Note, input, false);
+    e.jump("Один".len(), false);
+    e.jump("Один🌤".len(), true);
+    let new = e.replace(input, " и ");
+    assert_eq!(new, "Один и два");
+    let old = e.restore(&new, true).unwrap();
+    assert_eq!(old, input);
+    assert_eq!(e.restore(input, false).unwrap(), new);
+    let mut s = fixture();
+    s.open_win(Notes);
+    s.focus_field(Field::Note, true);
+    s.insert("a\nб\n🙂");
+    assert_eq!(s.text(Field::Note), "a\nб\n🙂");
+    s.edit(Edit::Undo);
+    assert!(s.text(Field::Note).starts_with("Маршрут"));
+}
+#[test]
+fn browser_builds_https_queries() {
+    assert_eq!(web_target("example.org"), "https://example.org");
+    assert_eq!(web_target("https://example.com/x"), "https://example.com/x");
+    assert_eq!(
+        web_target("а б&"),
+        "https://www.google.com/search?q=%D0%B0%20%D0%B1%26"
+    );
+    assert!(web_target("file:///C:/doc.txt").starts_with("https://www.google.com/"));
+}
+#[test]
+fn preferences_round_trip_and_look_reset() {
+    let root = std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("target"));
+    let file = root
+        .join("luma-tests")
+        .join(format!("profile-{}.json", std::process::id()));
+    let mut f = fixture().pref;
+    f.theme = 1;
+    f.english = true;
+    f.hotkeys = true;
+    f.pinned_dirs.push(PathBuf::from(r"C:\Пример"));
+    f.save(&file).unwrap();
+    let mut other = Prefs::load(&file).unwrap();
+    assert_eq!(other.theme, 1);
+    assert_eq!(f.notes[0].text, other.notes[0].text);
+    other.side = 230;
+    other.accent = 999;
+    other.scale = 999.;
+    other.dock.clear();
+    other.save(&file).unwrap();
+    let mut restored = Prefs::load(&file).unwrap();
+    assert!(restored.scale <= 1.5 && restored.side <= 2 && restored.accent < ACCENTS.len());
+    assert!(restored.dock.contains(&Pin::Local(Finder)));
+    assert!(restored.dock.contains(&Pin::Local(Apps)));
+    restored.reset_look();
+    assert_eq!(f.notes[0].text, restored.notes[0].text);
+    assert_eq!(restored.theme, 0);
+    assert_eq!(f.contacts.len(), restored.contacts.len());
+    assert_eq!(f.todos.len(), restored.todos.len());
+    assert_eq!(f.pinned_dirs, restored.pinned_dirs);
+    std::fs::remove_file(file).unwrap();
+}
+#[test]
+fn docking_fits_all_monitor_shapes_and_never_overlaps() {
+    let mut s = fixture();
+    s.demo = false;
+    for (w, h) in [
+        (800, 600),
+        (1366, 768),
+        (1920, 1080),
+        (3840, 2160),
+        (2560, 1600),
+        (1080, 1920),
+        (3440, 1440),
+    ] {
+        for dpi in [1., 1.25, 1.5, 2.] {
+            for side in 0..=2 {
+                s.pref.side = side;
+                s.dpi = dpi;
+                s.resize(w, h);
+                for (size, zoom) in [(28., 1.2), (42., 1.52), (78., 2.1)] {
+                    s.pref.dock_size = size;
+                    s.pref.zoom = zoom;
+                    s.advance();
+                    let hovering = s.dock_items[12].1.mid();
+                    s.pointer = hovering;
+                    s.dock_amount = 1.;
+                    s.dock_hover = 12.;
+                    s.tick = Instant::now() - Duration::from_millis(100);
+                    s.advance();
+                    let b = s.dock_area;
+                    assert!(
+                        b.x >= 0. && b.y >= 34. && b.end() <= s.screen.w && b.bot() <= s.screen.h,
+                        "{w}x{h} dpi {dpi} side {side} {b:?}"
+                    );
+                    for pair in s.dock_items.windows(2) {
+                        let (a, z) = (pair[0].1, pair[1].1);
+                        assert!(a.intersect(z).w * a.intersect(z).h <= 0.);
+                        assert!(s.screen.contains(a.mid()));
+                    }
+                    assert!(s.work_area().w >= 620. && s.work_area().h >= 400.);
+                }
+            }
+        }
+    }
+}
+#[test]
+fn search_and_pin_windows_apps_by_key() {
+    let mut s = fixture();
+    s.programs = vec![Link {
+        pin_rank: None,
+        executable: String::new(),
+        id: None,
+        name: "Тест".into(),
+        key: "app.identifier".into(),
+        target: "app".into(),
+        search: "тест".into(),
+    }];
+    s.show_panel(Panel::Launchpad, Rect::default());
+    s.insert("ТЕСТ");
+    assert_eq!(s.apps(), vec![Icon::Link(0)]);
+    s.dispatch(Act::Pin(Icon::Link(0)), Rect::default());
+    assert!(s.dock().contains(&Icon::Link(0)));
+    s.show_panel(Panel::Spotlight, Rect::default());
+    s.insert("2*7");
+    assert_eq!(s.results()[0], Match::Math("14".into()));
+    s.dispatch(Act::Pin(Icon::Link(0)), Rect::default());
+    assert!(!s.dock().contains(&Icon::Link(0)));
+    s.dispatch(Act::Pin(Icon::Local(Finder)), Rect::default());
+    assert!(s.pinned(Icon::Local(Finder)));
+}
+#[test]
+fn stale_folder_result_cannot_replace_current_folder() {
+    let mut s = fixture();
+    s.read(Finder, PathBuf::from("first"), true);
+    let ticket = s.finder.ticket;
+    s.read(Finder, PathBuf::from("second"), true);
+    s.read_reply(Finder, ticket, None);
+    assert!(s.finder.loading);
+    assert!(!s.finder.error);
+    s.read_reply(
+        Finder,
+        s.finder.ticket,
+        Some(vec![
+            File::new(PathBuf::from("x.txt"), false, 10, 3),
+            File::new(PathBuf::from("A.txt"), false, 20, 2),
+            File::new(PathBuf::from("z"), true, 0, 1),
+        ]),
+    );
+    assert!(!s.finder.loading);
+    assert_eq!(s.finder.entries[0].name, "z");
+    assert_eq!(s.finder.entries[1].name, "A.txt");
+    s.finder.filter = "X.TXT".into();
+    assert_eq!(s.finder.visible(), vec![2]);
+    s.file_cmd(FilesCmd::Back, None);
+    assert_eq!(s.finder.path, PathBuf::from("first"));
+    s.file_cmd(FilesCmd::Forward, None);
+    assert_eq!(s.finder.path, PathBuf::from("second"));
+}
+#[test]
+fn windows_minimize_maximize_and_recover_after_scale_change() {
+    let mut s = fixture();
+    let z = Rect::default();
+    s.open_win(Finder);
+    s.open_win(Notes);
+    assert_eq!(s.active(), Some(Notes));
+    s.dispatch(Act::Fold(Notes), z);
+    assert_eq!(s.active(), Some(Finder));
+    s.dispatch(Act::Max(Finder), z);
+    assert!(s.win(Finder).unwrap().previous.is_some());
+    s.resize(1024, 700);
+    s.dispatch(Act::Max(Finder), z);
+    let b = s.win(Finder).unwrap().b;
+    assert!(b.bot() <= s.screen.h && b.end() <= s.screen.w);
+    s.dispatch(Act::App(Notes), z);
+    assert_eq!(s.active(), Some(Notes));
+    assert_eq!(s.wins.len(), 2);
+    s.dispatch(Act::Close(Notes), z);
+    assert_eq!(s.active(), Some(Finder));
+    s.dispatch(Act::HideAll, z);
+    assert!(s.active().is_none());
+    s.dispatch(Act::HideAll, z);
+    assert_eq!(s.active(), Some(Finder));
+}
+#[test]
+fn calendar_event_and_timer() {
+    let mut s = fixture();
+    s.launch_app(Calendar);
+    s.dispatch(
+        Act::Date(Day {
+            y: 2028,
+            m: 2,
+            d: 29,
+        }),
+        Rect::default(),
+    );
+    s.dispatch(Act::Event, Rect::default());
+    s.insert("Тест");
+    s.accept();
+    assert_eq!(s.pref.todos[0].date, "2028-02-29");
+    s.dispatch(Act::Todo(0), Rect::default());
+    assert!(s.pref.todos[0].done);
+    s.work.timer_length = Duration::from_secs(1);
+    s.work.timer.since = Some(Instant::now() - Duration::from_secs(2));
+    s.advance();
+    assert!(s.work.timer.since.is_none());
+    assert_eq!(s.toast.as_ref().unwrap().app, Some(Clock));
+}
+
+struct Surface {
+    c: Canvas,
+    art: Art,
+    _apartment: platform::Apartment,
+}
+impl Surface {
+    fn new(w: u32, h: u32) -> Self {
+        let apt = platform::Apartment::new().unwrap();
+        let c = Canvas::new(None, w, h).unwrap();
+        let art = Art::new(&c, 0, "").unwrap();
+        Self {
+            c,
+            art,
+            _apartment: apt,
+        }
+    }
+    fn render(&self, s: &mut State) {
+        s.advance();
+        self.c.begin(s.scale);
+        ui::draw(s, &self.c, &self.art);
+        self.c.end().unwrap();
+        for h in &s.hits {
+            assert!(
+                h.rect.w > 0.
+                    && h.rect.h > 0.
+                    && h.rect.x >= 0.
+                    && h.rect.y >= 0.
+                    && h.rect.bot() <= s.screen.h + 0.1
+                    && h.rect.end() <= s.screen.w + 0.1,
+                "bad hit {h:?}"
+            );
+        }
+    }
+    fn click(&self, s: &mut State, a: Act) {
+        let p = s
+            .hits
+            .iter()
+            .rev()
+            .find(|h| h.act == a && s.hit(h.rect.mid()).act == a)
+            .unwrap_or_else(|| panic!("unreachable {a:?}"))
+            .rect
+            .mid();
+        s.move_pointer(p, &self.c);
+        s.down(p, &self.c, false);
+        s.up(p);
+        self.render(s);
+    }
+}
+#[test]
+fn reference_render_stays_aligned() {
+    let q = Surface::new(1610, 1046);
+    let mut s = fixture();
+    s.pref.english = true;
+    s.pref.time24 = false;
+    q.render(&mut s);
+    let mut bytes = vec![0; 1610 * 1046 * 4];
+    q.c.copy_bgra(&mut bytes).unwrap();
+    let reference = image::load_from_memory(include_bytes!("../assets/reference.png"))
+        .unwrap()
+        .to_rgb8();
+    let mut total = 0u64;
+    let mut dock = 0u64;
+    let mut bar = 0u64;
+    for (i, px) in bytes.as_chunks::<4>().0.iter().enumerate() {
+        let x = i % 1610;
+        let y = i / 1610;
+        let rgb = reference.get_pixel(x as u32, y as u32).0;
+        let diff = (0..3)
+            .map(|ch| rgb[ch].abs_diff(px[2 - ch]) as u64)
+            .sum::<u64>();
+        total += diff;
+        if y >= 968 {
+            dock += diff;
+        }
+        if y < 35 {
+            bar += diff;
+        }
+    }
+    let mean = |sum: u64, height: usize| sum as f64 / (1610 * height * 3) as f64;
+    println!(
+        "Reference mean absolute channel error in 8-bit units. All {:.3}, bar {:.2}, dock {:.2}",
+        mean(total, 1046),
+        mean(bar, 35),
+        mean(dock, 78)
+    );
+    assert!(mean(total, 1046) < 6.);
+    assert!(mean(dock, 78) < 35.);
+    assert!((s.dock_area.x - 92.).abs() < 3.);
+    assert!((s.dock_items[0].1.x - 107.).abs() < 2.);
+    assert!((s.dock_items[22].1.x - 1325.).abs() < 2.);
+    assert_eq!(s.dock_items.len(), 25);
+}
+#[test]
+fn responsive_ui_and_search_input() {
+    let q = Surface::new(1280, 720);
+    let mut s = fixture();
+    s.dpi = 1.5;
+    s.resize(1280, 720);
+    s.pref.motion = false;
+    q.render(&mut s);
+    q.click(&mut s, Act::Dock(Icon::Local(Settings)));
+    q.click(&mut s, Act::Page(Page::Dock));
+    q.click(&mut s, Act::Toggle(Toggle::Enlarge));
+    assert!(!s.pref.enlarge);
+    q.click(&mut s, Act::Close(Settings));
+    q.click(&mut s, Act::Dock(Icon::Local(Apps)));
+    for ch in "кальк".chars() {
+        s.type_char(ch);
+    }
+    s.key(VK_RETURN, false, false, false, &q.c);
+    q.render(&mut s);
+    assert_eq!(s.active(), Some(Calculator));
+    q.click(&mut s, Act::Calc("3"));
+    q.click(&mut s, Act::Calc("×"));
+    q.click(&mut s, Act::Calc("5"));
+    q.click(&mut s, Act::Calc("="));
+    assert_eq!(s.work.calc.display(), "15");
+    s.key(VK_SPACE, true, false, false, &q.c);
+    q.render(&mut s);
+    assert_eq!(s.panel, Panel::Spotlight);
+    for ch in "finder".chars() {
+        s.type_char(ch);
+    }
+    s.key(VK_RETURN, false, false, false, &q.c);
+    q.render(&mut s);
+    assert_eq!(s.active(), Some(Finder));
+}
+#[test]
+fn render_all_settings_and_overlay_panels_at_minimum_size() {
+    let q = Surface::new(812, 580);
+    let mut s = fixture();
+    s.resize(812, 580);
+    for (i, page) in PAGES.iter().enumerate() {
+        s.pref.english = i % 2 == 1;
+        s.pref.theme = (i % 2) as u8;
+        s.page(*page);
+        q.render(&mut s);
+        let last = s
+            .areas
+            .iter()
+            .find(|a| a.zone == Scroll::Prefs)
+            .unwrap()
+            .max;
+        s.set_offset(Scroll::Prefs, last);
+        q.render(&mut s);
+    }
+    for a in [
+        Finder, Calculator, Notes, Clock, Reminders, Browser, Help, Monitor, Board, About,
+        Calendar, Contacts, Videos, Photos, Music,
+    ] {
+        s.wins.clear();
+        s.open_win(a);
+        q.render(&mut s);
+        assert!(
+            s.hits.iter().any(|h| h.act == Act::Close(a)),
+            "no close for {a:?}"
+        );
+    }
+    for panel in [
+        Panel::Center,
+        Panel::Sound,
+        Panel::Today,
+        Panel::Network,
+        Panel::Battery,
+        Panel::Mission,
+        Panel::Launchpad,
+        Panel::Downloads,
+        Panel::Spotlight,
+        Panel::Menu(Menu::Apple),
+        Panel::Menu(Menu::Go),
+        Panel::Bind(Browser),
+        Panel::FolderName,
+        Panel::ConfirmClear,
+        Panel::ConfirmReset,
+    ] {
+        s.show_panel(panel, r(0., 0., 80., 30.));
+        q.render(&mut s);
+    }
+}
+
+#[test]
+fn widgets_drag_relative_to_work_area_and_restore() {
+    let q = Surface::new(1610, 1046);
+    let mut s = fixture();
+    for index in 0..4 {
+        s.toggle(Toggle::Widget(index));
+    }
+    q.render(&mut s);
+    let widget = |s: &State, i| {
+        s.hits
+            .iter()
+            .find(|h| h.act == Act::Widget(i))
+            .unwrap()
+            .rect
+    };
+    let orig = widget(&s, 0);
+    let start = orig.mid();
+    s.down(start, &q.c, false);
+    let dst = pt(1800., 1200.);
+    s.move_pointer(dst, &q.c);
+    s.up(dst);
+    q.render(&mut s);
+    assert_eq!(s.pref.widget_pos[0], Some([1., 1.]));
+    assert!(s.active().is_none());
+    let profile = serde_json::to_vec(&s.pref).unwrap();
+    s.pref = serde_json::from_slice(&profile).unwrap();
+    for side in 0..3 {
+        s.pref.side = side;
+        s.resize(1080, 680);
+        q.render(&mut s);
+        let b = widget(&s, 0);
+        assert!((b.end() - s.work_area().end() + 12.).abs() < 0.1);
+        assert!((b.bot() - s.work_area().bot() + 12.).abs() < 0.1);
+    }
+    s.dispatch(Act::ResetWidgets, Rect::default());
+    assert_eq!(s.pref.widget_pos, [None; 4]);
+    q.render(&mut s);
+    q.click(&mut s, Act::Widget(1));
+    assert_eq!(s.active(), Some(Calendar));
+    q.click(&mut s, Act::Close(Calendar));
+    let p = widget(&s, 0).mid();
+    assert_eq!(s.hit(p).act, Act::Widget(0));
+    s.context(p);
+    assert_eq!(s.settings.page, Page::Widgets);
+    assert_eq!(s.active(), Some(Settings));
+    s.status.battery = None;
+    q.render(&mut s);
+}
+
+#[test]
+fn dock_reordering_hiding_and_reopening() {
+    let mut s = fixture();
+    let q = Surface::new(1610, 1046);
+    s.pref.motion = false;
+    q.render(&mut s);
+    let a = s.dock_items[3];
+    let b = s.dock_items[6];
+    s.down(a.1.mid(), &q.c, false);
+    s.move_pointer(b.1.mid(), &q.c);
+    s.up(b.1.mid());
+    q.render(&mut s);
+    assert_eq!(s.dock_items[6].0, a.0);
+    assert!(s.active().is_none());
+    s.toggle(Toggle::Hide);
+    for side in 0..=2 {
+        s.pref.side = side;
+        s.move_pointer(s.screen.mid(), &q.c);
+        q.render(&mut s);
+        assert!(!s.hits.iter().any(|h| matches!(h.act, Act::Dock(_))));
+        let edge = match side {
+            1 => pt(0., s.screen.cy()),
+            2 => pt(s.screen.w - 1., s.screen.cy()),
+            _ => pt(s.screen.cx(), s.screen.h - 1.),
+        };
+        s.move_pointer(edge, &q.c);
+        q.render(&mut s);
+        assert_eq!(s.dock_visible, 1.);
+        assert!(
+            s.hits
+                .iter()
+                .any(|h| h.act == Act::Dock(Icon::Local(Finder)))
+        );
+    }
+    let p = s.dock_items[0].1.mid();
+    s.context(p);
+    q.render(&mut s);
+    q.click(&mut s, Act::Toggle(Toggle::Recent));
+    assert!(s.pref.recent);
+}
+
+#[test]
+fn board_strokes_and_recoverable_local_edits() {
+    let q = Surface::new(1280, 800);
+    let mut s = fixture();
+    s.resize(1280, 800);
+    s.open_win(Board);
+    q.render(&mut s);
+    let a = s.draw_area;
+    let p = a.mid();
+    assert_eq!(s.hit(p).act, Act::Board);
+    s.down(p, &q.c, false);
+    for i in 1..18 {
+        s.move_pointer(pt(p.x + i as f32 * 2., p.y + i as f32), &q.c);
+    }
+    s.up(p);
+    assert_eq!(s.pref.strokes.len(), 1);
+    let stroke = &s.pref.strokes[0];
+    assert_eq!(stroke.pts.len(), 18);
+    assert!(stroke.pts.iter().flatten().all(|n| (0.0..=1.0).contains(n)));
+    s.edit(Edit::Undo);
+    assert!(s.pref.strokes.is_empty());
+    for (app, cmd) in [
+        (Notes, Act::RemoveNote),
+        (Contacts, Act::RemoveContact),
+        (Reminders, Act::RemoveTodo(0)),
+    ] {
+        s.launch_app(app);
+        let before = serde_json::to_vec(&s.pref).unwrap();
+        s.dispatch(cmd, Rect::default());
+        assert!(s.restore.is_some());
+        assert_ne!(serde_json::to_vec(&s.pref).unwrap(), before);
+        s.dispatch(Act::Notice, Rect::default());
+        assert_eq!(serde_json::to_vec(&s.pref).unwrap(), before);
+    }
+}
+
+#[test]
+fn keyboard_navigation_respects_frontmost_panel() {
+    let q = Surface::new(1366, 768);
+    let mut s = fixture();
+    s.resize(1366, 768);
+    s.open_win(Finder);
+    s.open_win(Notes);
+    q.render(&mut s);
+    let content = s.text(Field::Note).to_owned();
+    s.key(VK_F2, true, false, false, &q.c);
+    q.render(&mut s);
+    assert_eq!(s.panel, Panel::Menu(Menu::Apple));
+    s.key(VK_RIGHT, false, false, false, &q.c);
+    q.render(&mut s);
+    assert_eq!(s.panel, Panel::Menu(Menu::App));
+    s.key(VK_LEFT, false, false, false, &q.c);
+    q.render(&mut s);
+    s.key(VK_DOWN, false, false, false, &q.c);
+    assert_eq!(s.nav, Some(2)); // separator skipped
+    s.key(VK_RETURN, false, false, false, &q.c);
+    q.render(&mut s);
+    assert_eq!(s.active(), Some(Settings));
+    assert_eq!(s.panel, Panel::Closed);
+    assert_eq!(s.pref.notes[0].text, content);
+    s.key(VK_F3, false, false, false, &q.c);
+    q.render(&mut s);
+    s.key(VK_HOME, false, false, false, &q.c);
+    s.key(VK_RIGHT, false, false, false, &q.c);
+    s.key(VK_RETURN, false, false, false, &q.c);
+    q.render(&mut s);
+    assert_eq!(s.active(), Some(Notes));
+    assert_eq!(s.panel, Panel::Closed);
+    s.focus_field(Field::Note, true);
+    s.show_panel(Panel::Center, Rect::default());
+    s.key(VK_RETURN, false, false, false, &q.c);
+    assert_eq!(s.text(Field::Note), content);
+}
+
+#[test]
+fn pinned_windows_program_activates_existing_task() {
+    let mut s = fixture();
+    s.programs.push(Link {
+        pin_rank: None,
+        executable: String::new(),
+        id: None,
+        name: "Editor".into(),
+        target: "shell:Editor".into(),
+        key: "editor".into(),
+        search: "editor".into(),
+    });
+    let icon = Icon::Link(0);
+    let z = Rect::default();
+    s.dispatch(Act::Pin(icon), z);
+    s.tasks.push(platform::Task {
+        title: "Example".into(),
+        app_id: String::new(),
+        hwnd: 123,
+        file: r"C:\Apps\Editor.exe".into(),
+        pid: 999,
+        minimized: true,
+    });
+    assert!(s.running(icon));
+    s.dispatch(Act::Dock(icon), z);
+    assert!(matches!(s.effects.pop(),Some(Effect::Focus(task)) if task.hwnd==123));
+    s.tasks.clear();
+    s.dispatch(Act::Dock(icon), z);
+    assert!(matches!(s.effects.pop(),Some(Effect::Launch(t)) if t=="shell:Editor"));
+}
+
+#[test]
+fn invalid_workspace_does_not_overwrite_personal_data() {
+    let root = std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("target"))
+        .join("luma-tests");
+    let path = root.join(format!("unreadable-{}.json", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let original = r#"{"notes":[{"text":"бережно сохранённый текст"}"#;
+    std::fs::write(&path, original).unwrap();
+    let (mut pref, rescue) = Prefs::open_profile(&path).unwrap();
+    assert_ne!(path, rescue);
+    pref.notes.push(Note {
+        text: "другая запись".into(),
+        stamp: String::new(),
+    });
+    pref.save(&rescue).unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+    assert_eq!(
+        Prefs::open_profile(&path)
+            .unwrap()
+            .0
+            .notes
+            .last()
+            .unwrap()
+            .text,
+        "другая запись"
+    );
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_file(rescue).unwrap();
+}
+
+#[test]
+fn pin_blob_is_not_a_source_of_executable_paths() {
+    let mut blob = vec![0, 6, 0, 0, 0, b'A', 0, b'B', 0, b'C', 0, 255];
+    let res = platform::pin_records(&blob);
+    assert_eq!(res.len(), 1);
+    assert!(res[0].starts_with("abc"));
+    for end in 0..11 {
+        assert!(platform::pin_records(&blob[..end]).is_empty());
+    }
+    blob[2] = 255;
+    assert!(platform::pin_records(&blob).is_empty());
+}
+#[test]
+fn import_actual_pins_from_windows() {
+    let _apt = platform::Apartment::new().unwrap();
+    let mut s = fixture();
+    s.shell = true;
+    s.programs = platform::programs()
+        .unwrap()
+        .into_iter()
+        .map(|v| v.0)
+        .collect();
+    let records = platform::pin_records(&platform::pin_blob());
+    s.import_pins(true);
+    let pins = s
+        .programs
+        .iter()
+        .filter(|l| l.pin_rank.is_some())
+        .collect::<Vec<_>>();
+    for i in 0..records.len() {
+        if !pins.iter().any(|p| p.pin_rank == Some(i)) {
+            println!("Unmatched pin #{}", i + 1);
+        }
+    }
+    let usable = pins
+        .iter()
+        .filter(|l| platform::resolves_program(l))
+        .count();
+    println!(
+        "Installed {}, taskbar hints {}, matched {}, valid {}, ordered Dock items {}",
+        s.programs.len(),
+        records.len(),
+        pins.len(),
+        usable,
+        s.dock().len()
+    );
+    assert!(
+        s.pref
+            .dock
+            .starts_with(&[Pin::Local(Finder), Pin::Local(Apps)])
+    );
+    assert!(!s.pref.dock.contains(&Pin::Local(Browser)));
+    assert!(s.pref.dock.contains(&Pin::Local(Settings)));
+}
+
+#[test]
+fn desktop_captions_hide_extensions_only_on_files() {
+    for (path, folder, caption) in [
+        ("Steam.exe.lnk", false, "Steam"),
+        ("Paint.NET.lnk", false, "Paint.NET"),
+        ("Telegram.LNK", false, "Telegram"),
+        ("Карта.URL", false, "Карта"),
+        ("Программа.ink", false, "Программа"),
+        ("Снимок.JPG", false, "Снимок"),
+        ("кино.2026.04.mp4", false, "кино.2026.04"),
+        ("Архив.tar.gz", false, "Архив"),
+        ("Сайт.webloc", false, "Сайт"),
+        ("README", false, "README"),
+        (".gitignore", false, ".gitignore"),
+        ("Фото.лето", true, "Фото.лето"),
+        ("Каталог.1.2", true, "Каталог.1.2"),
+    ] {
+        let file = File::new(PathBuf::from(path), folder, 0, 0);
+        assert_eq!(file.desktop_label(), caption);
+        assert_eq!(file.name, path);
+        assert_eq!(file.path, PathBuf::from(path));
+    }
+}
+#[test]
+fn hidden_icons_survive_rereads_and_never_affect_finder() {
+    let mut s = fixture();
+    s.shell = true;
+    s.pref.show_desktop = true;
+    s.on_desktop = true;
+    let dir = PathBuf::from(r"C:\Demo\Desktop");
+    s.folders[1] = dir.clone();
+    let entries = vec![
+        File::new(dir.join("A.url"), false, 1, 0),
+        File::new(dir.join("A.lnk"), false, 1, 0),
+        File::new(dir.join("B"), true, 0, 0),
+    ];
+    s.read(Apps, dir.clone(), false);
+    s.read_reply(Apps, s.desktop.ticket, Some(entries.clone()));
+    s.desktop.select(0, false, false);
+    s.desktop.select(2, true, false);
+    s.reread(Apps);
+    s.file_cmd(FilesCmd::HideDesktopItems, Some(Menu::FileItem));
+    assert_eq!(s.desktop.entries.len(), 1);
+    assert_eq!(s.desktop.entries[0].name, "A.lnk");
+    assert!(s.desktop.selected_paths().is_empty());
+    s.read_reply(Apps, s.desktop.ticket, Some(entries.clone()));
+    assert_eq!(s.desktop.entries.len(), 1);
+    let saved = serde_json::to_vec(&s.pref).unwrap();
+    s.pref = serde_json::from_slice(&saved).unwrap();
+    assert_eq!(s.pref.hidden_desktop_items.len(), 2);
+    s.read(Finder, dir, false);
+    s.read_reply(Finder, s.finder.ticket, Some(entries.clone()));
+    assert_eq!(s.finder.entries.len(), 3);
+    s.toggle(Toggle::Desktop);
+    assert!(!s.pref.show_desktop);
+    s.file_cmd(FilesCmd::RestoreDesktopItems(Some(0)), None);
+    assert!(s.pref.show_desktop);
+    s.read_reply(Apps, s.desktop.ticket, Some(entries.clone()));
+    assert_eq!(s.desktop.entries.len(), 2);
+    s.file_cmd(FilesCmd::RestoreDesktopItems(None), None);
+    s.read_reply(Apps, s.desktop.ticket, Some(entries));
+    assert!(s.pref.hidden_desktop_items.is_empty());
+    assert_eq!(s.desktop.entries.len(), 3);
+    assert!(!s.effects.iter().any(|e| matches!(e, Effect::FileOp(_))));
+    let old: Prefs = serde_json::from_str(r#"{"show_desktop":false}"#).unwrap();
+    assert!(!old.show_desktop && old.hidden_desktop_items.is_empty());
+}
+#[test]
+fn every_slider_commits_only_on_release_and_escape_discards_preview() {
+    let _apt = platform::Apartment::new().unwrap();
+    let c = Canvas::new(None, 300, 60).unwrap();
+    for sl in [
+        Slide::Scale,
+        Slide::Size,
+        Slide::Glass,
+        Slide::Zoom,
+        Slide::Dim,
+        Slide::Volume,
+        Slide::Input(crate::settings_db::InputSetting::Pointer),
+    ] {
+        let mut s = fixture();
+        s.shell = true;
+        s.open_win(Settings);
+        s.hits = vec![Hit {
+            rect: r(10., 10., 200., 32.),
+            act: Act::Slide(sl),
+            owner: Some(Settings),
+        }];
+        s.effects.clear();
+        s.dirty = None;
+        let before = serde_json::to_vec(&s.pref).unwrap();
+        let volume = s.status.sound;
+        let input = s.input.0;
+        s.down(pt(20., 20.), &c, false);
+        for n in 0..200 {
+            s.move_pointer(pt(10. + n as f32, 25.), &c);
+            assert_eq!(s.slider_preview(sl, Some(Settings)), Some(n as f32 / 200.));
+            assert!(s.slider_preview(sl, None).is_none());
+        }
+        assert!(s.dirty.is_none() && s.effects.is_empty());
+        assert_eq!(s.input.0, input);
+        assert_eq!(s.status.sound, volume);
+        assert_eq!(serde_json::to_vec(&s.pref).unwrap(), before);
+        s.key(VK_ESCAPE, false, false, false, &c);
+        s.up(pt(210., 20.));
+        assert!(s.dirty.is_none() && s.effects.is_empty());
+        assert_eq!(serde_json::to_vec(&s.pref).unwrap(), before);
+        s.down(pt(20., 20.), &c, false);
+        s.move_pointer(pt(74., 22.), &c);
+        s.up(pt(245., 90.));
+        assert!(s.slider_preview(sl, Some(Settings)).is_none());
+        match sl {
+            Slide::Scale => {
+                assert_eq!(s.pref.scale, 1.5);
+                assert!(matches!(&s.effects[..], [Effect::Resize]));
+                s.commit_slider(sl, 1.);
+                assert!(matches!(&s.effects[..], [Effect::Resize]));
+            }
+            Slide::Size => assert_eq!(s.pref.dock_size, 78.),
+            Slide::Glass => assert_eq!(s.pref.glass, 1.),
+            Slide::Zoom => assert_eq!(s.pref.zoom, 2.1),
+            Slide::Dim => assert_eq!(s.pref.dim, 1.),
+            Slide::Volume => assert!(matches!(&s.effects[..], [Effect::Sound(Some(1.), false)])),
+            Slide::Input(k) => assert_eq!(s.input.get(k), Some(k.range().1)),
+        }
+    }
+}
+
+#[test]
+fn layer_copy_obeys_displayed_region_and_stride() {
+    let _apt = platform::Apartment::new().unwrap();
+    let c = Canvas::new(None, 128, 64).unwrap();
+    c.begin_frame(1.);
+    c.clear_alpha();
+    c.rect(r(0., 0., 46., 18.), rgb(0x0080ff).a(0.5));
+    c.end().unwrap();
+    let mut buffer = vec![13; 128 * 64 * 4];
+    c.copy_region(&mut buffer, 46, 18, 128).unwrap();
+    for row in buffer.as_chunks::<512>().0.iter().take(18) {
+        assert!(row[3].abs_diff(128) <= 1 && row[0] == row[3]);
+        assert!(row[(46 * 4)..].iter().all(|b| *b == 13));
+    }
+    assert!(buffer[128 * 4 * 18..].iter().all(|b| *b == 13));
+    assert!(c.copy_region(&mut buffer, 60, 30, 46).is_err());
+    assert!(c.copy_region(&mut buffer[..10], 46, 18, 128).is_err());
+}

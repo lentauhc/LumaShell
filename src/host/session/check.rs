@@ -1,0 +1,609 @@
+//! End-to-end diagnostics on real, hidden HWNDs. No taskbar or appbar
+//! mutations, keyboard hooks, shell invocations or user profile writes.
+use super::*;
+#[path = "style.rs"]
+mod style;
+fn ensure(value: bool, why: &str) -> TestResult {
+    if !value {
+        return Err(why.to_owned().into());
+    }
+    Ok(())
+}
+impl Session {
+    fn test_command(&mut self, cmd: usize) -> TestResult {
+        unsafe {
+            PostMessageW(
+                Some(self.host.hwnd),
+                WM_COMMAND_SHELL,
+                WPARAM(cmd),
+                LPARAM(0),
+            )?;
+        }
+        self.pump()
+    }
+    fn test_view(&self, role: Role, d: usize) -> TestResult<usize> {
+        self.which(role, d)
+            .ok_or_else(|| format!("view {role:?} not found on {d}").into())
+    }
+    fn click(&mut self, idx: usize, act: Act) -> TestResult {
+        let v = &self.views[idx];
+        let d = self.screens[v.display];
+        let mid = v
+            .hits()
+            .iter()
+            .rev()
+            .find(|hit| hit.act == act && hit.rect.w > 0. && hit.rect.h > 0.)
+            .ok_or_else(|| format!("missing {act:?} on {:?}", v.role))?
+            .rect
+            .mid();
+        let off = if v.role.client().is_some() {
+            Point::default()
+        } else {
+            d.local(v.rc.left, v.rc.top, v.scale)
+        };
+        let x = ((mid.x - off.x) * v.scale).round() as i32;
+        let y = ((mid.y - off.y) * v.scale).round() as i32;
+        let l = LPARAM((y << 16 | x & 0xffff) as isize);
+        for m in [WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP] {
+            unsafe {
+                PostMessageW(Some(v.hwnd), m, WPARAM(0), l)?;
+            }
+        }
+        self.pump()
+    }
+    fn save_view(&mut self, idx: usize, path: &Path) -> TestResult {
+        let v = &mut self.views[idx];
+        let d = self.screens[v.display];
+        let c = Canvas::new(None, width(v.rc) as u32, height(v.rc) as u32)?;
+        let mut art = self
+            .host
+            .art
+            .for_window(&c, true, v.role == Client(Settings))?;
+        if v.role == Client(Settings) && self.host.state.settings.page == Page::Dock {
+            for key in self
+                .host
+                .art
+                .extra_src
+                .keys()
+                .filter(|key| !key.starts_with("file:"))
+            {
+                art.sync_texture(&c, &self.host.art, key)?;
+            }
+        }
+        let s = &mut self.host.state;
+        v.context(s, d);
+        c.begin(s.scale);
+        if let Client(a) = v.role {
+            ui::scene(s, &c, &art, ui::Scene::Client(a));
+        }
+        c.end()?;
+        c.save(path)?;
+        v.finish(s);
+        Ok(())
+    }
+}
+pub(super) fn run(shell: &mut Session, dir: &Path) -> TestResult {
+    let now = Instant::now();
+    let before = rescue::trays()
+        .into_iter()
+        .map(|h| (h, unsafe { IsWindowVisible(h) }.as_bool()))
+        .collect::<Vec<_>>();
+    while (!shell.host.state.loaded || !shell.host.state.catalog.loaded)
+        && now.elapsed().as_secs() < 20
+    {
+        shell.pump()?;
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    let mut report = format!(
+        "Luma Shell v{}\nDetected {} displays\n",
+        env!("CARGO_PKG_VERSION"),
+        shell.screens.len()
+    );
+    ensure(shell.host.state.loaded, "catalog timeout")?;
+    ensure(
+        shell.guard.as_mut().is_some_and(|g| g.alive()),
+        "recovery agent not running",
+    )?;
+    let s = &shell.host.state;
+    let indexed = s.catalog.items.len();
+    report += &format!(
+        "Settings {} destinations / {} localized Windows search entries\n",
+        s.catalog.pages.len(),
+        indexed
+    );
+    ensure(
+        s.catalog.loaded && s.catalog.pages.len() >= 150,
+        "settings catalog not loaded",
+    )?;
+    ensure(!s.catalog.search("указател").is_empty(), "settings query")?;
+    let pins = s.programs.iter().filter(|p| p.pin_rank.is_some()).count();
+    report += &format!(
+        "Windows catalog {} / pinned {} / Dock {}\n",
+        s.programs.len(),
+        pins,
+        s.dock().len()
+    );
+    ensure(
+        s.pref
+            .dock
+            .iter()
+            .all(|p| matches!(p, Pin::Local(Finder | Settings | Apps) | Pin::Windows(_))),
+        "demo icons in taskbar",
+    )?;
+    for i in 0..shell.screens.len() {
+        let d = shell.screens[i];
+        report += &format!(
+            "{} x {} at ({},{}) @ {}dpi\n",
+            width(d.rect),
+            height(d.rect),
+            d.rect.left,
+            d.rect.top,
+            d.dpi
+        );
+        for role in [Desktop, Top, Dock] {
+            let idx = shell.test_view(role, i)?;
+            let v = &shell.views[idx];
+            ensure(!v.hits().is_empty(), "empty hit map")?;
+            ensure(
+                rect_of(v.hwnd) == Some(v.rc),
+                "incorrect monitor coordinates",
+            )?;
+        }
+        let dock = shell.test_view(Dock, i)?;
+        shell.click(dock, Act::Dock(Icon::Local(Apps)))?;
+        ensure(
+            shell.host.state.panel == Panel::Launchpad,
+            "Dock launcher failed",
+        )?;
+        let launcher = shell.test_view(Overlay, i)?;
+        ensure(
+            shell.views[launcher].rc == d.rect,
+            "launcher positioned on wrong display",
+        )?;
+        shell.handle(
+            shell.views[launcher].hwnd,
+            Event::Key(VK_ESCAPE, false, false, false),
+        )?;
+        shell.pump()?;
+        ensure(
+            shell.host.state.panel == Panel::Closed,
+            "Escape did not dismiss launcher",
+        )?;
+        let top = shell.test_view(Top, i)?;
+        shell.click(top, Act::Bar(Menu::Apple))?;
+        ensure(
+            shell.host.state.panel == Panel::Menu(Menu::Apple),
+            "Apple menu did not open",
+        )?;
+        let menu = shell.test_view(Overlay, i)?;
+        shell.click(menu, Act::App(Settings))?;
+        let settings = shell.test_view(Client(Settings), i)?;
+        if i == 0 {
+            shell.save_view(settings, &dir.join("settings.png"))?;
+        }
+        shell.click(settings, Act::Close(Settings))?;
+        ensure(shell.host.state.win(Settings).is_none(), "close client")?;
+        let dock = shell.test_view(Dock, i)?;
+        shell.click(dock, Act::Dock(Icon::Local(Finder)))?;
+        let finder = shell.test_view(Client(Finder), i)?;
+        let h = shell.views[finder].hwnd;
+        ensure(
+            h != shell.host.hwnd && !unsafe { IsWindowVisible(h) }.as_bool(),
+            "Finder must be an independent, hidden client",
+        )?;
+        shell.click(finder, Act::Fold(Finder))?;
+        ensure(
+            shell.host.state.win(Finder).is_some_and(|v| v.minimized),
+            "minimize Finder",
+        )?;
+        shell.click(dock, Act::Dock(Icon::Local(Finder)))?;
+        ensure(
+            shell.host.state.win(Finder).is_some_and(|v| !v.minimized),
+            "restore Finder",
+        )?;
+        let finder = shell.test_view(Client(Finder), i)?;
+        let initial = shell.views[finder].rc;
+        shell.click(finder, Act::Max(Finder))?;
+        ensure(initial != shell.views[finder].rc, "maximize Finder")?;
+        shell.click(finder, Act::Max(Finder))?;
+        ensure(
+            initial == shell.views[finder].rc,
+            "restore Finder dimensions",
+        )?;
+        shell.click(finder, Act::Close(Finder))?;
+    }
+    if std::env::args_os().any(|a| a == "--style-test") {
+        report += &style::verify(shell, dir)?;
+    }
+    for i in 0..shell.screens.len() {
+        // Use a real hidden borderless HWND for each screen's client bounds.
+        let desktop = shell.test_view(Desktop, i)?;
+        let client = fullscreen::client_rect(shell.views[desktop].hwnd)
+            .ok_or("cannot read fullscreen client")?;
+        shell.fullscreen = shell
+            .screens
+            .iter()
+            .map(|&d| fullscreen::covers(client, d, WS_POPUP))
+            .collect();
+        shell.render()?;
+        for v in shell.views.iter().filter(|v| v.role.bar()) {
+            ensure(
+                v.visible == (v.display != i),
+                "fullscreen affected wrong monitor",
+            )?;
+        }
+        let mut maximized = client;
+        maximized.bottom -= 48;
+        shell.fullscreen = shell
+            .screens
+            .iter()
+            .map(|&d| fullscreen::covers(maximized, d, WS_POPUP | WS_MAXIMIZE))
+            .collect();
+        shell.render()?;
+        ensure(
+            shell
+                .views
+                .iter()
+                .filter(|v| v.role.bar())
+                .all(|v| v.visible),
+            "bar restore",
+        )?;
+    }
+    report += "PASS per-monitor fullscreen hides both bars, maximized windows restore both\n";
+    for (cmd, panel) in [
+        (START, Panel::Launchpad),
+        (START, Panel::Closed),
+        (SEARCH, Panel::Spotlight),
+        (SEARCH, Panel::Closed),
+    ] {
+        shell.test_command(cmd)?;
+        ensure(shell.host.state.panel == panel, "command routing")?;
+    }
+    shell.test_command(FINDER)?;
+    shell.test_command(SETTINGS)?;
+    let target = shell.target;
+    let f = shell.test_view(Client(Finder), target)?;
+    let p = shell.test_view(Client(Settings), target)?;
+    ensure(
+        shell.views[f].hwnd != shell.views[p].hwnd,
+        "clients must have distinct HWNDs",
+    )?;
+    for &page in &PAGES {
+        shell.host.state.page(page);
+        shell.views[p].render = true;
+        shell.pump()?;
+        ensure(!shell.views[p].hits().is_empty(), "empty settings page")?;
+    }
+    for (page, label) in [
+        (Page::System, "system"),
+        (Page::Section(0), "category"),
+        (Page::Input, "input"),
+        (Page::Shell, "shell"),
+    ] {
+        shell.host.state.page(page);
+        shell.views[p].render = true;
+        shell.pump()?;
+        shell.save_view(p, &dir.join(format!("{label}.png")))?;
+    }
+    shell.host.state.focus_field(Field::Prefs, true);
+    shell.host.state.insert("микрофон");
+    shell.views[p].render = true;
+    shell.pump()?;
+    shell.save_view(p, &dir.join("search.png"))?;
+    let detail = shell.views[p]
+        .hits()
+        .iter()
+        .find_map(|h| {
+            if let Act::Page(Page::Detail(i)) = h.act {
+                Some(i)
+            } else {
+                None
+            }
+        })
+        .ok_or("system search click missing")?;
+    shell.click(p, Act::Page(Page::Detail(detail)))?;
+    shell.save_view(p, &dir.join("detail.png"))?;
+    if shell.screens.len() >= 2 {
+        let dest = (target + 1) % shell.screens.len();
+        let d = shell.screens[dest];
+        let mut drag = Drag {
+            hwnd: shell.views[f].hwnd,
+            app: Finder,
+            from: POINT {
+                x: shell.views[f].rc.left + 190,
+                y: shell.views[f].rc.top + 28,
+            },
+            initial: shell.views[f].rc,
+            edges: 0,
+            dragged: false,
+        };
+        shell.move_client(
+            f,
+            &mut drag,
+            POINT {
+                x: d.rect.left + 360,
+                y: d.rect.top + 210,
+            },
+            true,
+        )?;
+        shell.pump()?;
+        shell.pump()?;
+        ensure(
+            shell.views[f].display == dest && shell.views[p].display == target,
+            "independent cross-monitor drag",
+        )?;
+    }
+    if std::env::args_os().any(|v| v == "--style-test") {
+        report += &style::controls(shell, dir, p)?;
+    }
+    if std::env::args_os().any(|v| v == "--file-test") {
+        report += &scratch_ops(shell, dir)?;
+    }
+    if let Some(path) = std::env::args_os()
+        .skip_while(|a| a != "--media-test")
+        .nth(1)
+    {
+        report += &media_test(shell, dir, &PathBuf::from(path))?;
+    }
+    for side in [1, 2, 0] {
+        shell.host.state.pref.side = side;
+        shell.repaint(true);
+        shell.pump()?;
+        for v in &shell.views {
+            if v.role == Dock {
+                ensure(
+                    (width(v.rc) > height(v.rc)) == (side == 0),
+                    "Dock orientation",
+                )?;
+            }
+        }
+    }
+    for v in &shell.views {
+        ensure(
+            !unsafe { IsWindowVisible(v.hwnd) }.as_bool(),
+            "diagnostic surfaced UI",
+        )?;
+    }
+    for (h, visible) in before {
+        ensure(
+            visible == unsafe { IsWindowVisible(h) }.as_bool(),
+            "taskbar changed during diagnostic",
+        )?;
+    }
+    report += &format!(
+        "{} pages / {} view paints / {:.3}s\nPASS: recovery handshake, monitor placement, Dock, launcher, menu, independent Finder/Settings, minimize/restore/resize, multi-screen drag, command routing, taskbar preserved.\n",
+        PAGES.len(),
+        shell.redraws,
+        now.elapsed().as_secs_f32()
+    );
+    std::fs::write(dir.join("shell-report.txt"), &report)?;
+    println!("{report}");
+    Ok(())
+}
+
+fn scratch_ops(shell: &mut Session, dir: &Path) -> TestResult<String> {
+    use crate::fileops::{Operation, Transfer};
+    // Create a unique private test tree. All data in these operations is
+    // generated here. No existing file is replaced, moved or removed.
+    let dir = std::path::absolute(dir)?;
+    let test = dir.join(format!(
+        "scratch-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_millis()
+    ));
+    std::fs::create_dir(&test)?;
+    let src = test.join("Документы");
+    let dest = test.join("Рабочие файлы");
+    let moved = test.join("Корреспонденция");
+    for path in [&src, &dest, &moved] {
+        std::fs::create_dir(path)?;
+    }
+    let file = src.join("Пример 01.txt");
+    let copy = dest.join("Пример 01.txt");
+    let renamed = dest.join("Заметка.txt");
+    let after = moved.join("Заметка.txt");
+    std::fs::write(&file, b"generated fixture")?;
+    for name in ["Проект", "Архив", "Медиа", "Музыка", "Избранное", "Работа"]
+    {
+        std::fs::create_dir(src.join(name))?;
+    }
+    for name in [
+        "Идеи.md",
+        "Замечания.txt",
+        "Письмо.txt",
+        "Список.csv",
+        "Данные.json",
+        "Пример 02.txt",
+    ] {
+        std::fs::write(src.join(name), "Sample")?;
+    }
+    let op = |action, from: &Path| {
+        Transfer {
+            action,
+            files: vec![from.to_owned()],
+        }
+        .perform(HWND::default())
+    };
+    ensure(
+        op(Operation::CopyTo(dest.clone()), &file)? && file.exists() && copy.exists(),
+        "IFileOperation copy",
+    )?;
+    ensure(
+        op(Operation::Rename("Заметка.txt".into()), &copy)? && !copy.exists() && renamed.exists(),
+        "IFileOperation rename",
+    )?;
+    ensure(
+        op(Operation::MoveTo(moved), &renamed)?
+            && !renamed.exists()
+            && std::fs::read(after)? == b"generated fixture",
+        "IFileOperation move",
+    )?;
+    shell.host.state.route_folder(src);
+    let start = Instant::now();
+    while shell.host.state.finder.loading && start.elapsed().as_secs() < 5 {
+        shell.pump()?;
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    ensure(shell.host.state.finder.entries.len() == 13, "folder scan")?;
+    let index = shell
+        .views
+        .iter()
+        .position(|v| v.role == Client(Finder))
+        .ok_or("Finder missing")?;
+    let h = shell.views[index].hwnd;
+    shell.views[index].render = true;
+    shell.pump()?;
+    shell.click(index, Act::File(FilesCmd::Item(0)))?;
+    shell.handle(h, Event::Key(VK_A, true, false, false))?;
+    shell.pump()?;
+    ensure(
+        shell.host.state.finder.selected_paths().len() == 13,
+        "Ctrl+A did not select files",
+    )?;
+    shell.handle(h, Event::Key(VK_DELETE, false, false, false))?;
+    shell.pump()?;
+    ensure(
+        shell.host.state.panel == Panel::ConfirmRecycle,
+        "missing recycle prompt",
+    )?;
+    let menu = shell.test_view(Overlay, shell.target)?;
+    shell.handle(
+        shell.views[menu].hwnd,
+        Event::Key(VK_ESCAPE, false, false, false),
+    )?;
+    shell.pump()?;
+    ensure(
+        shell.host.state.panel == Panel::Closed && file.exists(),
+        "cancel recycle",
+    )?;
+    shell.click(index, Act::File(FilesCmd::Item(1)))?;
+    shell.handle(h, Event::Key(VK_F2, false, false, false))?;
+    shell.pump()?;
+    ensure(
+        shell.host.state.panel == Panel::FolderName && shell.host.state.browser.rename.is_some(),
+        "rename prompt",
+    )?;
+    let menu = shell.test_view(Overlay, shell.target)?;
+    shell.handle(
+        shell.views[menu].hwnd,
+        Event::Key(VK_ESCAPE, false, false, false),
+    )?;
+    shell.pump()?;
+    shell.save_view(index, &dir.join("finder.png"))?;
+    let n = shell.host.state.tab_count();
+    shell.handle(h, Event::Key(VK_T, true, false, false))?;
+    shell.pump()?;
+    ensure(shell.host.state.tab_count() == n + 1, "Ctrl+T")?;
+    shell.handle(h, Event::Key(VK_W, true, false, false))?;
+    shell.pump()?;
+    ensure(shell.host.state.tab_count() == n, "Ctrl+W")?;
+    Ok("PASS: generated files only, real Windows copy, rename, move, cancel recycle, multi-select, new/close tab.\n".into())
+}
+
+fn media_test(shell: &mut Session, dir: &Path, fixtures: &Path) -> TestResult<String> {
+    let mut report = String::new();
+    let mut files: Vec<_> = std::fs::read_dir(fixtures)?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_file() && crate::wallpaper::supported(p))
+        .collect();
+    files.sort();
+    ensure(!files.is_empty(), "missing test files")?;
+    let p = shell
+        .views
+        .iter()
+        .position(|v| v.role == Client(Settings))
+        .ok_or("settings window missing")?;
+    shell.host.state.page(Page::Wallpaper);
+    shell.host.state.pref.battery_saver = false;
+    for path in files {
+        let abs = std::path::absolute(&path)?;
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        shell
+            .host
+            .state
+            .effects
+            .push(Effect::MediaWall(abs.clone()));
+        shell.pump()?;
+        let began = Instant::now();
+        while shell.host.state.wall_pending && began.elapsed().as_secs() < 10 {
+            shell.pump()?;
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        let loaded = Path::new(&shell.host.state.pref.picture) == abs;
+        if !loaded {
+            return Err(format!("media {name} failed").into());
+        }
+        let (engine, width, height, animated) =
+            shell.host.state.wall_meta.ok_or("missing metadata")?;
+        let id = shell.background.serial;
+        if animated {
+            shell.save_view(p, &dir.join(format!("wall-{name}.png")))?;
+            let test = Instant::now();
+            while shell.background.serial < id + 4 && test.elapsed().as_secs() < 5 {
+                shell.pump()?;
+                std::thread::sleep(Duration::from_millis(12));
+            }
+            ensure(
+                shell.background.serial >= id + 4,
+                "media frames did not advance",
+            )?;
+            shell.host.state.toggle(Toggle::WallpaperPause);
+            shell.pump()?;
+            std::thread::sleep(Duration::from_millis(110));
+            shell.pump()?;
+            let stopped = shell.background.serial;
+            std::thread::sleep(Duration::from_millis(330));
+            shell.pump()?;
+            ensure(shell.background.serial == stopped, "paused media advanced")?;
+            shell.host.state.toggle(Toggle::WallpaperPause);
+            shell.pump()?;
+            let test = Instant::now();
+            while shell.background.serial <= stopped + 4 && test.elapsed().as_secs() < 5 {
+                shell.pump()?;
+                std::thread::sleep(Duration::from_millis(12));
+            }
+            ensure(
+                shell.background.serial > stopped + 4,
+                "media did not resume",
+            )?;
+            if engine != "FFmpeg" {
+                let start = Instant::now();
+                while shell.background.cycle == 0 && start.elapsed().as_secs() < 6 {
+                    shell.pump()?;
+                    std::thread::sleep(Duration::from_millis(14));
+                }
+                ensure(shell.background.cycle >= 1, "loop did not restart")?;
+            }
+        }
+        for mode in [0, 1, 2] {
+            shell.host.state.dispatch(Act::Fit(mode), Rect::default());
+            shell.pump()?;
+        }
+        let row = format!(
+            "PASS {name} {engine} {width}x{height} motion={animated} serial={} cycle={}\n",
+            shell.background.serial, shell.background.cycle
+        );
+        print!("{row}");
+        report += &row;
+        shell.host.state.dispatch(Act::Wall(0), Rect::default());
+        shell.pump()?;
+        ensure(
+            shell.host.state.pref.wall == 0 && shell.host.state.wall_meta.is_none(),
+            "failed to restore original",
+        )?;
+    }
+    shell
+        .host
+        .state
+        .effects
+        .push(Effect::MediaWall(fixtures.join("not-a-real-file.mp4")));
+    shell.pump()?;
+    ensure(
+        shell.host.state.pref.wall == 0 && !shell.host.state.wall_pending,
+        "missing file clobbered wallpaper",
+    )?;
+    Ok(report)
+}

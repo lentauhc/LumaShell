@@ -1,0 +1,180 @@
+#0
+display|Дисплей и масштаб|Display and scaling
+display-advanced|Частота обновления и параметры экрана|Advanced display
+display-hdr|HDR и воспроизведение видео|HDR
+display-advancedgraphics|Графика приложений|Graphics
+display-advancedgraphics-default|Графика по умолчанию|Default graphics
+nightlight|Ночной свет|Night light
+sound|Звук и микрофон|Sound
+apps-volume|Микшер громкости|Volume mixer
+sound-devices|Все звуковые устройства|Audio devices
+sound-defaultinputproperties|Основной микрофон|Default input
+sound-defaultoutputproperties|Основные динамики|Default output
+notifications|Уведомления|Notifications
+quiethours|Фокусировка внимания|Focus
+powersleep|Питание и спящий режим|Power and sleep
+batterysaver|Экономия заряда|Battery saver
+batterysaver-usagedetails|Использование аккумулятора|Battery usage
+energyrecommendations|Энергосбережение|Energy recommendations
+storagesense|Память и диски|Storage
+storagepolicies|Контроль памяти|Storage Sense
+storagerecommendations|Очистка диска|Cleanup recommendations
+savelocations|Папки сохранения по умолчанию|Default save locations
+disksandvolumes|Диски и тома|Disks and volumes
+multitasking|Многозадачность и привязка окон|Multitasking
+clipboard|Буфер обмена|Clipboard
+project|Проецирование на этот компьютер|Projecting to this PC
+crossdevice|Обмен между устройствами|Shared experiences
+nearbysharing|Обмен с устройствами поблизости|Nearby sharing
+remotedesktop|Удалённый рабочий стол|Remote Desktop
+activation|Активация Windows|Activation
+troubleshoot|Устранение неполадок|Troubleshoot
+recovery|Восстановление системы|Recovery
+optionalfeatures|Дополнительные компоненты|Optional features
+systemcomponents|Системные компоненты|System components
+about|Характеристики компьютера|About this PC
+#1
+bluetooth|Bluetooth|Bluetooth
+connecteddevices|Подключённые устройства|Devices
+printers|Принтеры и сканеры|Printers and scanners
+mobile-devices|Мобильные устройства|Mobile devices
+camera|Камеры|Cameras
+mousetouchpad|Мышь|Mouse
+devices-touchpad|Сенсорная панель|Touchpad
+devices-touch|Сенсорный экран|Touch
+devices-keyboard|Клавиатура|Keyboard
+pen|Перо и Windows Ink|Pen & Windows Ink
+wheel|Колесо управления|Wheel
+autoplay|Автозапуск носителей|AutoPlay
+usb|USB|USB
+#2
+network-status|Состояние сети|Network status
+network-wifi|Сети Wi-Fi|Wi-Fi
+network-wifisettings|Сохранённые сети|Manage known networks
+network-ethernet|Проводное подключение|Ethernet
+network-cellular|Сотовая сеть|Cellular
+network-vpn|Подключения VPN|VPN
+network-mobilehotspot|Мобильный хот-спот|Mobile hotspot
+network-airplanemode|Режим полёта|Airplane mode
+network-proxy|Прокси-сервер|Proxy
+network-dialup|Коммутируемое подключение|Dial-up
+network-advancedsettings|Дополнительные параметры сети|Advanced network settings
+network-advancedsharing|Общий доступ к файлам и принтерам|Advanced sharing
+datausage|Использование данных|Data usage
+#3
+personalization|Персонализация Windows|Personalization
+personalization-background|Фон рабочего стола Windows|Windows background
+personalization-colors|Цвета и прозрачность Windows|Windows colors
+themes|Темы Windows|Windows themes
+lockscreen|Экран блокировки|Lock screen
+personalization-textinput|Темы для ввода текста|Text input
+fonts|Шрифты|Fonts
+personalization-start|Меню «Пуск» Windows|Windows Start
+personalization-start-places|Папки в меню «Пуск»|Start folders
+taskbar|Панель задач Windows|Windows taskbar
+personalization-lighting|Динамическое освещение|Dynamic lighting
+deviceusage|Использование устройства|Device usage
+#4
+appsfeatures|Установленные приложения|Installed apps
+advanced-apps|Дополнительные параметры приложений|Advanced app settings
+defaultapps|Приложения по умолчанию|Default apps
+appsforwebsites|Приложения для веб-сайтов|Apps for websites
+videoplayback|Воспроизведение видео|Video playback
+startupapps|Приложения при входе в систему|Startup apps
+maps|Автономные карты|Offline maps
+appupdate|Обновления приложений|App updates
+aicomponents|Компоненты ИИ|AI components
+appactions|Действия приложений|App actions
+#5
+yourinfo|Сведения об учётной записи|Your info
+emailandaccounts|Электронная почта и учётные записи|Email and accounts
+signinoptions|Варианты входа|Sign-in options
+signinoptions-dynamiclock|Динамическая блокировка|Dynamic lock
+family-group|Семья|Family
+otherusers|Другие пользователи|Other users
+backup|Резервное копирование Windows|Windows backup
+sync|Синхронизация параметров|Sync preferences
+workplace|Рабочая или учебная учётная запись|Access work or school
+savedpasskeys|Ключи доступа|Passkeys
+#6
+dateandtime|Дата, время и часовой пояс|Date, time and time zone
+regionlanguage|Язык и регион|Language and region
+regionformatting|Региональные форматы|Regional format
+typing|Ввод и проверка орфографии|Typing and spelling
+keyboard-advanced|Дополнительные параметры клавиатуры|Advanced keyboard
+speech|Распознавание речи|Speech
+devicestyping-hwkbtextsuggestions|Подсказки при наборе текста|Text suggestions
+#7
+gaming-gamebar|Панель Game Bar|Game Bar
+gaming-gamedvr|Записи игр|Captures
+gaming-gamemode|Игровой режим|Game Mode
+gaming-fullscreen|Полноэкранный режим|Full screen experience
+#8
+easeofaccess-display|Размер текста|Text size
+easeofaccess-visualeffects|Визуальные эффекты|Visual effects
+easeofaccess-mousepointer|Указатель мыши и касания|Mouse pointer and touch
+easeofaccess-cursor|Текстовый курсор|Text cursor
+easeofaccess-magnifier|Экранная лупа|Magnifier
+easeofaccess-colorfilter|Цветовые фильтры|Color filters
+easeofaccess-highcontrast|Контрастные темы|Contrast themes
+easeofaccess-narrator|Экранный диктор|Narrator
+easeofaccess-audio|Специальные возможности звука|Audio accessibility
+easeofaccess-hearingaids|Слуховые аппараты|Hearing devices
+easeofaccess-closedcaptioning|Субтитры|Captions
+easeofaccess-speechrecognition|Голосовое управление|Speech recognition
+easeofaccess-keyboard|Экранная клавиатура и залипание клавиш|Keyboard accessibility
+easeofaccess-mouse|Управление мышью с клавиатуры|Mouse keys
+easeofaccess-eyecontrol|Управление взглядом|Eye control
+easeofaccess-readingassist|Помощь при чтении|Reading assistance
+#9
+windowsdefender|Безопасность Windows|Windows Security
+findmydevice|Поиск устройства|Find my device
+deviceencryption|Шифрование устройства|Device encryption
+privacy-general|Общие параметры конфиденциальности|General privacy
+privacy-speech|Распознавание речи в сети|Online speech
+privacy-speechtyping|Рукописный ввод и персонализация ввода|Inking and typing
+privacy-feedback|Диагностика и отзывы|Diagnostics and feedback
+privacy-activityhistory|Журнал действий|Activity history
+search-permissions|Разрешения поиска|Search permissions
+search|Поиск в Windows и индексирование|Searching Windows
+privacy-location|Расположение|Location
+privacy-webcam|Доступ к камере|Camera permissions
+privacy-microphone|Доступ к микрофону|Microphone permissions
+privacy-voiceactivation|Голосовая активация|Voice activation
+privacy-notifications|Доступ к уведомлениям|Notifications access
+privacy-accountinfo|Данные учётной записи|Account info
+privacy-contacts|Контакты|Contacts
+privacy-calendar|Календарь|Calendar
+privacy-phonecalls|Телефонные звонки|Phone calls
+privacy-callhistory|Журнал звонков|Call history
+privacy-email|Доступ к почте|Email permissions
+privacy-tasks|Задачи|Tasks
+privacy-messaging|Обмен сообщениями|Messaging
+privacy-radios|Радиомодули|Radios
+privacy-customdevices|Другие устройства|Other devices
+privacy-appdiagnostics|Диагностика приложений|App diagnostics
+privacy-automaticfiledownloads|Автоматическое скачивание файлов|Automatic file downloads
+privacy-documents|Доступ к документам|Documents access
+privacy-downloadsfolder|Доступ к загрузкам|Downloads access
+privacy-musiclibrary|Доступ к музыке|Music library
+privacy-pictures|Доступ к изображениям|Pictures access
+privacy-videos|Доступ к видео|Videos access
+privacy-broadfilesystemaccess|Доступ к файловой системе|File system access
+privacy-graphicscapturewithoutborder|Границы снимков экрана|Screenshot borders
+privacy-graphicscaptureprogrammatic|Снимки экрана и приложения|Screenshots and apps
+privacy-eyetracker|Данные отслеживания взгляда|Eye tracker
+privacy-presencesensing|Обнаружение присутствия|Presence sensing
+privacy-motion|Данные о движении|Motion
+privacy-passkeys|Доступ к ключам входа|Passkey privacy
+privacy-systemaimodels|Доступ к моделям ИИ|AI models
+recall|Снимки экрана Recall|Recall and snapshots
+#10
+windowsupdate|Центр обновления Windows|Windows Update
+windowsupdate-history|Журнал обновлений|Update history
+windowsupdate-options|Дополнительные параметры обновлений|Advanced options
+windowsupdate-activehours|Период активности|Active hours
+windowsupdate-optionalupdates|Необязательные обновления|Optional updates
+windowsupdate-restartoptions|Параметры перезапуска|Restart options
+windowsupdate-uninstallupdates|Установленные обновления|Uninstall updates
+delivery-optimization|Оптимизация доставки|Delivery optimization
+windowsinsider|Программа предварительной оценки|Windows Insider Program

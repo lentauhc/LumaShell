@@ -1,0 +1,1201 @@
+use crate::{
+    data::*,
+    files::*,
+    geom::*,
+    platform::{Machine, Status, Task},
+    tools::*,
+};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Page {
+    Shell,
+    System,
+    Input,
+    Section(usize),
+    Detail(usize),
+    #[default]
+    Appearance,
+    Dock,
+    Wallpaper,
+    MenuBar,
+    Control,
+    Display,
+    Sound,
+    Network,
+    Bluetooth,
+    General,
+    Access,
+    Keyboard,
+    Focus,
+    Privacy,
+    Apps,
+    Power,
+    Storage,
+    Clock,
+    Notifications,
+    Widgets,
+}
+pub const PAGES: [Page; 23] = [
+    Page::Shell,
+    Page::System,
+    Page::Input,
+    Page::Network,
+    Page::Bluetooth,
+    Page::General,
+    Page::Access,
+    Page::Appearance,
+    Page::MenuBar,
+    Page::Control,
+    Page::Dock,
+    Page::Display,
+    Page::Wallpaper,
+    Page::Widgets,
+    Page::Notifications,
+    Page::Sound,
+    Page::Focus,
+    Page::Power,
+    Page::Keyboard,
+    Page::Clock,
+    Page::Privacy,
+    Page::Apps,
+    Page::Storage,
+];
+impl Page {
+    pub fn info(self, en: bool) -> (&'static str, &'static str, u32) {
+        let (ru, eng, sym, col) = match self {
+            Self::Shell => ("Оболочка", "Desktop shell", "\u{e737}", 0x1e75ef),
+            Self::System => (
+                "Параметры Windows",
+                "Windows settings",
+                "\u{e713}",
+                0x767d88,
+            ),
+            Self::Input => ("Мышь и ввод", "Mouse & input", "\u{e962}", 0x606b80),
+            Self::Section(i) => return crate::settings_db::group(i, en),
+            Self::Detail(_) => ("Параметры", "Settings", "\u{e713}", 0x767d88),
+            Self::Appearance => ("Оформление", "Appearance", "\u{e790}", 0x373d49),
+            Self::Dock => (
+                "Рабочий стол и Dock",
+                "Desktop & Dock",
+                "\u{e7f4}",
+                0x1668eb,
+            ),
+            Self::Widgets => ("Виджеты", "Widgets", "\u{e71d}", 0x795eda),
+            Self::Wallpaper => ("Обои", "Wallpaper", "\u{eb9f}", 0x22a5e8),
+            Self::MenuBar => ("Строка меню", "Menu Bar", "\u{e8a1}", 0x66707c),
+            Self::Control => ("Пункт управления", "Control Center", "\u{e9e9}", 0x56667e),
+            Self::Display => ("Дисплеи", "Displays", "\u{e7f4}", 0x0e89f7),
+            Self::Sound => ("Звук", "Sound", "\u{e767}", 0xf14d69),
+            Self::Network => ("Wi-Fi", "Wi-Fi", "\u{e701}", 0x1186ff),
+            Self::Bluetooth => ("Bluetooth", "Bluetooth", "\u{e702}", 0x1488fe),
+            Self::General => ("Основные", "General", "\u{e713}", 0x8c93a0),
+            Self::Access => (
+                "Универсальный доступ",
+                "Accessibility",
+                "\u{e776}",
+                0x137bf9,
+            ),
+            Self::Keyboard => ("Клавиатура", "Keyboard", "\u{e765}", 0x818793),
+            Self::Focus => ("Фокусирование", "Focus", "\u{e708}", 0x7955ef),
+            Self::Privacy => (
+                "Конфиденциальность",
+                "Privacy & Security",
+                "\u{e72e}",
+                0x267ef1,
+            ),
+            Self::Apps => ("Приложения", "Applications", "\u{e71d}", 0x237aff),
+            Self::Power => ("Аккумулятор", "Battery", "\u{e850}", 0x35bd52),
+            Self::Storage => ("Хранилище", "Storage", "\u{eda2}", 0x828b9a),
+            Self::Clock => ("Дата и время", "Date & Time", "\u{e917}", 0xee4459),
+            Self::Notifications => ("Уведомления", "Notifications", "\u{ea8f}", 0xf4453e),
+        };
+        (tr(en, ru, eng), sym, col)
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Menu {
+    Apple,
+    App,
+    File,
+    Edit,
+    View,
+    Go,
+    Window,
+    Help,
+    Desktop,
+    Dock,
+    FileItem,
+    Launcher,
+    Sort,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Panel {
+    #[default]
+    Closed,
+    Menu(Menu),
+    Center,
+    Network,
+    Battery,
+    Sound,
+    Today,
+    Spotlight,
+    Launchpad,
+    Mission,
+    Downloads,
+    Bind(App),
+    FolderName,
+    ConfirmRecycle,
+    ConfirmReset,
+    ConfirmClear,
+}
+impl Panel {
+    pub fn search(self) -> bool {
+        matches!(self, Self::Launchpad | Self::Spotlight | Self::Bind(_))
+    }
+    pub fn full(self) -> bool {
+        matches!(
+            self,
+            Self::Launchpad | Self::Mission | Self::Menu(Menu::Launcher)
+        )
+    }
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Icon {
+    #[default]
+    Empty,
+    Local(App),
+    Link(usize),
+    Task(isize),
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Toggle {
+    WallpaperPause,
+    WallpaperPower,
+    WallpaperCovered,
+    OtherBars,
+    Bars,
+    StartKeys,
+    FolderRouting,
+    SyncPins,
+    Login,
+    Enlarge,
+    Hide,
+    Indicators,
+    Recent,
+    Desktop,
+    Motion,
+    Names,
+    Battery,
+    Percent,
+    Wifi,
+    Search,
+    Date,
+    Time24,
+    Seconds,
+    Sound,
+    Warm,
+    Focus,
+    Hints,
+    Hidden,
+    Full,
+    Language,
+    Animate,
+    Edge,
+    Global,
+    Widget(usize),
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Slide {
+    Input(crate::settings_db::InputSetting),
+    Size,
+    Zoom,
+    Glass,
+    Dim,
+    Volume,
+    Scale,
+}
+impl Slide {
+    /// The preview and the final value always use the same quantization.
+    pub fn value(self, position: f32, center: bool) -> f32 {
+        let x = position.clamp(0., 1.);
+        match self {
+            Self::Input(k) => k.at(x) as f32,
+            Self::Scale => (16. + 14. * x).round() / 20.,
+            Self::Size => (28. + 50. * x).round(),
+            Self::Zoom => 1.1 + x,
+            Self::Dim if center => x.max(0.35),
+            Self::Dim => 0.35 + 0.65 * x,
+            Self::Glass | Self::Volume => x,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FilesCmd {
+    SetWallpaper,
+    AddTab,
+    CloseTab(usize),
+    SwitchTab(usize),
+    NextTab(bool),
+    OpenTab,
+    SelectAll,
+    ClearSelection,
+    CopyFiles,
+    CutFiles,
+    PasteFiles,
+    Rename,
+    Recycle,
+    RecycleNow,
+    Properties,
+    OpenWith,
+    Back,
+    Forward,
+    Up,
+    Refresh,
+    Address,
+    Sidebar(usize),
+    Item(usize),
+    Open,
+    Quick,
+    New,
+    Create,
+    Pin,
+    Explorer,
+    Copy,
+    Sort(Sort),
+    Grid(bool),
+    Library(usize),
+    Desk(usize),
+    HideDesktopItems,
+    RestoreDesktopItems(Option<usize>),
+    Stack(usize),
+    RevealDownloads,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Edit {
+    Copy,
+    Cut,
+    Paste,
+    All,
+    Undo,
+    Redo,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Act {
+    Fit(u8),
+    FrameRate(u32),
+    RecentWall(usize),
+    Manage(isize, WindowCommand),
+    WindowsPage(usize),
+    ImportPins,
+    None,
+    Block,
+    Desktop,
+    Dismiss,
+    Scroll(Scroll),
+    Widget(usize),
+    ResetWidgets,
+    Panel(Panel),
+    Bar(Menu),
+    Dock(Icon),
+    Launch(Icon),
+    App(App),
+    Pin(Icon),
+    ClearBinding(App),
+    Open(&'static str),
+    Quit,
+    Fullscreen,
+    Minimize,
+    HideAll,
+    NextWindow,
+    Move(App),
+    Resize(App, u8),
+    Focus(App),
+    Close(App),
+    Fold(App),
+    Max(App),
+    Tile(App, bool),
+    Field(Field),
+    Edit(Edit),
+    Clear(Field),
+    Accept,
+    GoBack,
+    Page(Page),
+    Toggle(Toggle),
+    Slide(Slide),
+    Media(crate::media::Transport),
+    Theme(u8),
+    Accent(usize),
+    Wall(usize),
+    Picture,
+    Side(u8),
+    Reset,
+    RefreshApps,
+    Mute,
+    Category(u8),
+    GridPage(usize),
+    Spot(usize),
+    RunWeb,
+    Task(isize),
+    File(FilesCmd),
+    Note(usize),
+    AddNote,
+    RemoveNote,
+    Todo(usize),
+    RemoveTodo(usize),
+    AddTodo,
+    TodoFilter(u8),
+    Date(Day),
+    Month(i32),
+    Now,
+    Event,
+    Contact(usize),
+    AddContact,
+    RemoveContact,
+    ContactMail,
+    Calc(&'static str),
+    ClockTab(u8),
+    Watch,
+    WatchLap,
+    Countdown,
+    ResetTime,
+    Board,
+    Pen(usize),
+    Thickness,
+    UndoStroke,
+    Erase,
+    DownloadBoard,
+    CopyPreview,
+    Notice,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Scroll {
+    Side,
+    Prefs,
+    Finder,
+    Notes,
+    NoteText,
+    Todos,
+    Contacts,
+    Preview,
+    Stack,
+    Apps,
+    Tasks,
+    Help,
+    Library,
+    About,
+    Events,
+}
+#[derive(Clone, Copy, Debug)]
+pub struct Area {
+    pub owner: Option<App>,
+    pub zone: Scroll,
+    pub rect: Rect,
+    pub max: f32,
+}
+#[derive(Clone, Copy, Debug)]
+pub struct Hit {
+    pub rect: Rect,
+    pub act: Act,
+    pub owner: Option<App>,
+}
+impl Default for Hit {
+    fn default() -> Self {
+        Self {
+            rect: Rect::default(),
+            act: Act::None,
+            owner: None,
+        }
+    }
+}
+#[derive(Clone, Debug)]
+pub struct Window {
+    pub app: App,
+    pub b: Rect,
+    pub previous: Option<Rect>,
+    pub tile: Option<bool>,
+    pub minimized: bool,
+    pub start: Instant,
+    pub origin: Point,
+}
+#[derive(Clone, Debug)]
+pub struct Press {
+    pub hit: Hit,
+    pub slider: f32,
+    pub p: Point,
+    pub original: Rect,
+    pub dragged: bool,
+}
+pub struct Leaving {
+    pub win: Window,
+    pub fold: bool,
+    pub target: Rect,
+    pub at: Instant,
+}
+pub enum Removed {
+    Note(usize, Note),
+    Contact(usize, Contact),
+    Todo(usize, Todo),
+}
+pub struct Toast {
+    pub text: String,
+    pub until: Instant,
+    pub app: Option<App>,
+}
+#[derive(Default)]
+pub struct PrefView {
+    pub page: Page,
+    pub filter: String,
+    pub back: Vec<Page>,
+    pub forward: Vec<Page>,
+}
+#[derive(Default)]
+pub struct Search {
+    pub text: String,
+    pub sel: usize,
+    pub page: usize,
+    pub category: u8,
+    pub cols: usize,
+    pub capacity: usize,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Match {
+    Launch(Icon),
+    Prefs(Page),
+    Folder(usize),
+    File(usize),
+    Note(usize),
+    Math(String),
+    Web,
+}
+#[derive(Default)]
+pub struct Work {
+    pub editor: Editor,
+    pub web: String,
+    pub addr: String,
+    pub folder_name: String,
+    pub note: usize,
+    pub note_filter: String,
+    pub todo: String,
+    pub todo_filter: u8,
+    pub day: Day,
+    pub today: Day,
+    pub contact: usize,
+    pub calc: Calc,
+    pub watch: Watch,
+    pub timer: Watch,
+    pub timer_length: Duration,
+    pub time_str: String,
+    pub clock_tab: u8,
+    pub pen: usize,
+    pub thick: f32,
+    pub quick: Option<File>,
+    pub preview: String,
+    pub quick_ready: bool,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowCommand {
+    Minimize,
+    Zoom,
+    Close,
+}
+pub enum Effect {
+    DesktopChanged,
+    MediaWall(PathBuf),
+    Manage(Task, WindowCommand),
+    ShowDesktop,
+    FileOp(crate::fileops::Request),
+    Login(bool),
+    Input(crate::settings_db::InputSetting, u32),
+    Launch(String),
+    Focus(Task),
+    Sound(Option<f32>, bool),
+    Close,
+    Fullscreen,
+    Minimize,
+    Wallpaper(usize),
+    ChoosePicture,
+    Copy(String),
+    Paste,
+    Job(Job),
+    Export,
+    Resize,
+    RefreshTasks,
+}
+pub struct State {
+    pub pref: Prefs,
+    pub screen: Rect,
+    pub dpi: f32,
+    pub scale: f32,
+    pub full: bool,
+    pub demo: bool,
+    pub shell: bool,
+    pub displays: Vec<String>,
+    pub auto_start: bool,
+    pub competing_bars: bool,
+    pub wall_pending: bool,
+    pub wall_meta: Option<(&'static str, u32, u32, bool)>,
+    pub paused_automatically: bool,
+    pub catalog: crate::settings_db::Catalog,
+    pub input: crate::settings_db::InputValues,
+    pub front_name: String,
+    pub request_focus: Option<App>,
+    pub external: Option<isize>,
+    pub display_size: Rect,
+    pub dirty: Option<Instant>,
+    pub time: Now,
+    pub status: Status,
+    pub track: crate::media::Track,
+    pub system: Machine,
+    pub wins: Vec<Window>,
+    pub leaving: Option<Leaving>,
+    pub on_desktop: bool,
+    pub nav: Option<usize>,
+    pub panel: Panel,
+    pub anchor: Rect,
+    pub menu_target: Icon,
+    pub panel_since: Instant,
+    pub pointer: Point,
+    pub hover: Act,
+    pub pressed: Option<Press>,
+    pub last_click: Option<(Instant, Act, Point)>,
+    pub hits: Vec<Hit>,
+    pub areas: Vec<Area>,
+    pub scroll: HashMap<Scroll, f32>,
+    pub effects: Vec<Effect>,
+    pub settings: PrefView,
+    pub search: Search,
+    pub work: Work,
+    pub programs: Vec<Link>,
+    pub tasks: Vec<Task>,
+    pub folders: Vec<PathBuf>,
+    pub finder: Folder,
+    pub browser: crate::finder::BrowserState,
+    pub desktop: Folder,
+    pub downloads: Folder,
+    pub library: Folder,
+    pub loaded: bool,
+    pub requests: HashSet<String>,
+    pub toast: Option<Toast>,
+    pub restore: Option<Removed>,
+    pub blink: Instant,
+    pub dock_amount: f32,
+    pub dock_visible: f32,
+    pub dock_hover: f32,
+    pub dock_area: Rect,
+    pub dock_items: Vec<(Icon, Rect)>,
+    pub bounce: Option<(Icon, Instant)>,
+    pub animating: bool,
+    pub tick: Instant,
+    pub draw_area: Rect,
+    pub order: Vec<App>,
+}
+impl State {
+    pub fn new(pref: Prefs, time: Now, demo: bool) -> Self {
+        let now = Instant::now();
+        let full = pref.open_fullscreen;
+        let work = Work {
+            day: time.day,
+            today: time.day,
+            thick: 4.,
+            timer_length: Duration::from_secs(300),
+            time_str: "5".into(),
+            ..Default::default()
+        };
+        Self {
+            pref,
+            screen: r(0., 0., 1610., 1046.),
+            dpi: 1.,
+            scale: 1.,
+            demo,
+            shell: false,
+            displays: Vec::new(),
+            auto_start: false,
+            competing_bars: false,
+            wall_pending: false,
+            wall_meta: None,
+            paused_automatically: false,
+            catalog: Default::default(),
+            input: Default::default(),
+            front_name: String::new(),
+            request_focus: None,
+            external: None,
+            display_size: Rect::default(),
+            full,
+            dirty: None,
+            time,
+            status: Default::default(),
+            track: Default::default(),
+            system: Default::default(),
+            wins: vec![],
+            leaving: None,
+            on_desktop: true,
+            nav: None,
+            panel: Panel::Closed,
+            anchor: Rect::default(),
+            menu_target: Icon::Empty,
+            panel_since: now,
+            pointer: pt(-200., -200.),
+            hover: Act::None,
+            pressed: None,
+            last_click: None,
+            hits: vec![],
+            areas: vec![],
+            scroll: HashMap::new(),
+            effects: vec![],
+            settings: Default::default(),
+            search: Default::default(),
+            work,
+            programs: vec![],
+            tasks: vec![],
+            folders: vec![],
+            finder: Folder::default(),
+            browser: Default::default(),
+            desktop: Folder::default(),
+            downloads: Folder::default(),
+            library: Folder::default(),
+            loaded: false,
+            requests: HashSet::new(),
+            toast: None,
+            restore: None,
+            blink: now,
+            dock_amount: 0.,
+            dock_visible: 1.,
+            dock_hover: 0.,
+            dock_area: Rect::default(),
+            dock_items: vec![],
+            bounce: None,
+            animating: false,
+            tick: now,
+            draw_area: Rect::default(),
+            order: vec![],
+        }
+    }
+    pub fn mission_grid(&self) -> (Rect, usize, f32) {
+        let area = self
+            .screen
+            .sub(38., 84., self.screen.w - 76., self.screen.h - 130.);
+        let n = self.wins.len() + self.tasks.len();
+        let cols = (n as f32).sqrt().ceil().clamp(1., 4.) as usize;
+        (
+            area,
+            cols,
+            (area.h / n.div_ceil(cols).max(1) as f32).clamp(174., 345.),
+        )
+    }
+    pub fn en(&self) -> bool {
+        self.pref.english
+    }
+    pub fn t<'a>(&self, ru: &'a str, eng: &'a str) -> &'a str {
+        tr(self.en(), ru, eng)
+    }
+    pub fn dark(&self) -> bool {
+        self.pref.theme == 1 || self.pref.theme == 2 && self.status.dark
+    }
+    pub fn accent(&self) -> Color {
+        rgb(ACCENTS[self.pref.accent])
+    }
+    pub fn title(&self, i: Icon) -> &str {
+        match i {
+            Icon::Local(a) => a.title(self.en()),
+            Icon::Link(j) => self.programs.get(j).map(|l| l.name.as_str()).unwrap_or(""),
+            Icon::Task(h) => self
+                .tasks
+                .iter()
+                .find(|t| t.hwnd == h)
+                .map(|t| t.title.as_str())
+                .unwrap_or(""),
+            _ => "",
+        }
+    }
+    pub fn offset(&self, zone: Scroll) -> f32 {
+        match zone {
+            Scroll::Finder => self.finder.scroll,
+            Scroll::Library => self.library.scroll,
+            Scroll::NoteText => self.work.editor.scroll,
+            _ => *self.scroll.get(&zone).unwrap_or(&0.),
+        }
+    }
+    pub fn set_offset(&mut self, zone: Scroll, d: f32) {
+        match zone {
+            Scroll::Finder => self.finder.scroll = d,
+            Scroll::Library => self.library.scroll = d,
+            Scroll::NoteText => self.work.editor.scroll = d,
+            _ => {
+                self.scroll.insert(zone, d);
+            }
+        }
+    }
+    pub fn active(&self) -> Option<App> {
+        if self.on_desktop {
+            None
+        } else {
+            self.wins.iter().rev().find(|w| !w.minimized).map(|w| w.app)
+        }
+    }
+    pub fn win(&self, a: App) -> Option<&Window> {
+        self.wins.iter().find(|w| w.app == a)
+    }
+    pub fn window_mut(&mut self, a: App) -> Option<&mut Window> {
+        self.wins.iter_mut().find(|w| w.app == a)
+    }
+    pub fn hit(&self, p: Point) -> Hit {
+        self.hits
+            .iter()
+            .rev()
+            .find(|h| {
+                if matches!(h.act, Act::Slide(_)) && h.owner == Some(Settings) {
+                    h.rect.pad(-9., 0.).contains(p)
+                } else {
+                    h.rect.contains(p)
+                }
+            })
+            .copied()
+            .unwrap_or_default()
+    }
+    pub fn mark(&mut self) {
+        self.dirty = Some(Instant::now());
+    }
+    pub fn notify(&mut self, text: impl Into<String>, app: Option<App>) {
+        if self.pref.focus && app.is_some() {
+            return;
+        }
+        self.restore = None;
+        self.toast = Some(Toast {
+            text: text.into(),
+            app,
+            until: Instant::now() + Duration::from_secs(4),
+        });
+    }
+    pub fn open(&mut self, url: impl Into<String>) {
+        self.effects.push(Effect::Launch(url.into()));
+    }
+    pub fn pin_of(&self, icon: Icon) -> Option<Pin> {
+        match icon {
+            Icon::Local(a) => Some(Pin::Local(a)),
+            Icon::Link(i) => self.programs.get(i).map(|l| Pin::Windows(l.key.clone())),
+            _ => None,
+        }
+    }
+    pub fn pinned(&self, icon: Icon) -> bool {
+        self.pin_of(icon)
+            .is_some_and(|p| self.pref.dock.contains(&p))
+    }
+    pub fn icon_for(&self, p: &Pin) -> Option<Icon> {
+        match p {
+            Pin::Local(a) => Some(Icon::Local(*a)),
+            Pin::Windows(k) => self
+                .programs
+                .iter()
+                .position(|l| &l.key == k)
+                .map(Icon::Link),
+        }
+    }
+    pub fn running(&self, icon: Icon) -> bool {
+        match icon {
+            Icon::Local(a) => a == Finder || self.wins.iter().any(|w| w.app == a),
+            Icon::Link(i) => self
+                .programs
+                .get(i)
+                .is_some_and(|l| self.tasks.iter().any(|t| matches_task(l, t))),
+            Icon::Task(_) => true,
+            _ => false,
+        }
+    }
+    pub fn dock(&self) -> Vec<Icon> {
+        let mut v: Vec<_> = self
+            .pref
+            .dock
+            .iter()
+            .filter_map(|p| self.icon_for(p))
+            .collect();
+        for w in &self.wins {
+            if !v.contains(&Icon::Local(w.app)) {
+                v.push(Icon::Local(w.app))
+            }
+        }
+        if self.pref.recent && !self.demo {
+            for t in self.tasks.iter().take(if self.shell { 48 } else { 6 }) {
+                if !v.iter().any(|i| match i {
+                    Icon::Link(j) => matches_task(&self.programs[*j], t),
+                    Icon::Task(h) => self.tasks.iter().find(|k| k.hwnd == *h).is_some_and(|k| {
+                        !t.file.is_empty() && k.file.eq_ignore_ascii_case(&t.file) || k.pid == t.pid
+                    }),
+                    _ => false,
+                }) {
+                    if self.shell
+                        && let Some(i) = self
+                            .programs
+                            .iter()
+                            .position(|p| p.local_app().is_none() && matches_task(p, t))
+                    {
+                        v.push(Icon::Link(i));
+                    } else {
+                        v.push(Icon::Task(t.hwnd));
+                    }
+                }
+            }
+        }
+        v.push(Icon::Local(Downloads));
+        v.push(Icon::Local(Trash));
+        v
+    }
+    pub fn work_area(&self) -> Rect {
+        let screen = if self.shell && self.display_size.w > 0. {
+            self.display_size
+        } else {
+            self.screen
+        };
+        let w = screen.w;
+        let h = screen.h;
+        let space = if self.pref.hide {
+            6.
+        } else if self.shell {
+            let span = if self.pref.side == 0 { w } else { h - 44. };
+            (self.dock_icon_size(span, self.dock_items.len() as f32) * (1.715 + 1. / 42.)).max(58.)
+                + 12.
+        } else {
+            self.dock_area.h.min(self.dock_area.w).max(58.) + 12.
+        };
+        match self.pref.side {
+            1 => r(space, 38., w - space - 6., h - 44.),
+            2 => r(6., 38., w - space - 6., h - 44.),
+            _ => r(6., 38., w - 12., h - 38. - space),
+        }
+    }
+    pub fn resize(&mut self, w: u32, h: u32) {
+        let cap = (w as f32 / 812.).min(h as f32 / 612.).max(0.45);
+        self.scale = (self.dpi * self.pref.scale).min(cap);
+        let old = self.screen;
+        self.screen = r(0., 0., w as f32 / self.scale, h as f32 / self.scale);
+        if self.shell {
+            return;
+        }
+        let bounds = self.work_area();
+        for win in &mut self.wins {
+            if win.previous.is_some() {
+                win.b = placed_bounds(bounds, win.app, win.tile);
+                continue;
+            }
+            let mut b = win.b;
+            b.x = b.cx() * self.screen.w / old.w - b.w / 2.;
+            b.y = b.cy() * self.screen.h / old.h - b.h / 2.;
+            win.b = b.keep_in(bounds);
+        }
+    }
+    pub fn folder_label(&self, i: usize) -> String {
+        if i < 7 {
+            return (if self.en() {
+                [
+                    "Home",
+                    "Desktop",
+                    "Documents",
+                    "Downloads",
+                    "Pictures",
+                    "Music",
+                    "Movies",
+                ]
+            } else {
+                [
+                    "Домой",
+                    "Рабочий стол",
+                    "Документы",
+                    "Загрузки",
+                    "Изображения",
+                    "Музыка",
+                    "Фильмы",
+                ]
+            })[i]
+                .into();
+        }
+        self.folder_at(i)
+            .map(|p| {
+                p.file_name()
+                    .unwrap_or(p.as_os_str())
+                    .to_string_lossy()
+                    .to_string()
+            })
+            .unwrap_or_default()
+    }
+    pub fn folder_at(&self, i: usize) -> Option<&PathBuf> {
+        if i < self.folders.len() {
+            self.folders.get(i)
+        } else {
+            self.pref.pinned_dirs.get(i - self.folders.len())
+        }
+    }
+    pub fn text(&self, f: Field) -> &str {
+        match f {
+            Field::Query => &self.search.text,
+            Field::Prefs => &self.settings.filter,
+            Field::Finder => &self.finder.filter,
+            Field::Library => &self.library.filter,
+            Field::Address => &self.work.addr,
+            Field::Web => &self.work.web,
+            Field::Note => self
+                .pref
+                .notes
+                .get(self.work.note)
+                .map(|n| n.text.as_str())
+                .unwrap_or(""),
+            Field::NoteFilter => &self.work.note_filter,
+            Field::Todo => &self.work.todo,
+            Field::ContactName => self
+                .pref
+                .contacts
+                .get(self.work.contact)
+                .map(|c| c.name.as_str())
+                .unwrap_or(""),
+            Field::ContactInfo => self
+                .pref
+                .contacts
+                .get(self.work.contact)
+                .map(|c| c.detail.as_str())
+                .unwrap_or(""),
+            Field::NewFolder => &self.work.folder_name,
+            Field::Timer => &self.work.time_str,
+        }
+    }
+    pub fn focus_field(&mut self, f: Field, all: bool) {
+        let txt = self.text(f).to_owned();
+        self.work.editor.focus(f, &txt, all);
+        self.blink = Instant::now();
+    }
+    pub fn apps(&self) -> Vec<Icon> {
+        let q = self.search.text.trim().to_lowercase();
+        let cat = self.search.category;
+        let mut icons = Vec::new();
+        if !matches!(self.panel, Panel::Bind(_)) && cat != 2 {
+            for a in APPS {
+                if self.shell
+                    && matches!(
+                        a,
+                        Messages
+                            | Mail
+                            | Maps
+                            | Camera
+                            | Phone
+                            | Games
+                            | Pages
+                            | Sheets
+                            | Slides
+                            | Devices
+                            | Store
+                    )
+                    && !self.pinned(Icon::Local(a))
+                {
+                    continue;
+                }
+                if matches!(a, Apps | Downloads | Trash | Preview) {
+                    continue;
+                }
+                if cat == 3 && !self.pinned(Icon::Local(a)) {
+                    continue;
+                }
+                if q.is_empty()
+                    || a.title(true).to_lowercase().contains(&q)
+                    || a.title(false).to_lowercase().contains(&q)
+                    || a.keywords().contains(&q)
+                {
+                    icons.push(Icon::Local(a))
+                }
+            }
+        }
+        if cat != 1 {
+            for (i, l) in self.programs.iter().enumerate() {
+                if self.shell
+                    && let Some(a) = l.local_app()
+                {
+                    if (q.is_empty() || l.search.contains(&q))
+                        && !icons.contains(&Icon::Local(a))
+                        && !matches!(self.panel, Panel::Bind(_))
+                    {
+                        icons.push(Icon::Local(a));
+                    }
+                    continue;
+                }
+                if cat == 3 && !self.pinned(Icon::Link(i)) {
+                    continue;
+                }
+                if q.is_empty() || l.search.contains(&q) {
+                    icons.push(Icon::Link(i));
+                }
+            }
+        }
+        if !q.is_empty() {
+            icons.sort_by_key(|i| !self.title(*i).to_lowercase().starts_with(&q));
+        } else if self.shell && matches!(cat, 0 | 3) {
+            let pinned = self
+                .pref
+                .dock
+                .iter()
+                .filter_map(|p| self.icon_for(p))
+                .collect::<Vec<_>>();
+            icons.sort_by_key(|icon| {
+                pinned
+                    .iter()
+                    .position(|p| *p == *icon)
+                    .unwrap_or(usize::MAX)
+            });
+        }
+        icons
+    }
+    pub fn results(&self) -> Vec<Match> {
+        let q = self.search.text.trim().to_lowercase();
+        if q.is_empty() {
+            return [Finder, Settings, Notes, Calculator, Calendar, Clock]
+                .into_iter()
+                .map(|a| Match::Launch(Icon::Local(a)))
+                .collect();
+        }
+        let mut v = vec![];
+        if q.chars().any(|c| "+-*/%×÷".contains(c))
+            && let Some(ans) = calculate(&q)
+        {
+            v.push(Match::Math(number(ans)));
+        }
+        v.extend(self.apps().into_iter().take(5).map(Match::Launch));
+        for pg in PAGES {
+            if pg.info(true).0.to_lowercase().contains(&q)
+                || pg.info(false).0.to_lowercase().contains(&q)
+            {
+                v.push(Match::Prefs(pg))
+            }
+        }
+        for i in 0..self.folders.len() + self.pref.pinned_dirs.len() {
+            if self.folder_label(i).to_lowercase().contains(&q) {
+                v.push(Match::Folder(i))
+            }
+        }
+        v.extend(
+            self.tasks
+                .iter()
+                .filter(|t| t.title.to_lowercase().contains(&q))
+                .take(2)
+                .map(|t| Match::Launch(Icon::Task(t.hwnd))),
+        );
+        v.extend(
+            self.finder
+                .entries
+                .iter()
+                .enumerate()
+                .filter(|(_, f)| f.lower.contains(&q))
+                .take(3)
+                .map(|(i, _)| Match::File(i)),
+        );
+        v.extend(
+            self.pref
+                .notes
+                .iter()
+                .enumerate()
+                .filter(|(_, n)| n.text.to_lowercase().contains(&q))
+                .take(2)
+                .map(|(i, _)| Match::Note(i)),
+        );
+        v.truncate(7);
+        v.push(Match::Web);
+        v
+    }
+}
+pub fn matches_task(l: &Link, t: &Task) -> bool {
+    if !t.app_id.is_empty() && l.key == t.app_id {
+        return true;
+    }
+    let s = std::path::Path::new(&t.file)
+        .file_stem()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_lowercase();
+    !s.is_empty()
+        && (l.executable.eq_ignore_ascii_case(&t.file)
+            || l.name.to_lowercase() == s
+            || l.key.ends_with(&(s.clone() + ".exe"))
+            || s.len() >= 5 && l.name.to_lowercase().contains(&s))
+}
+
+/// Bounds for a zoomed or tiled window. Tiling preserves a usable minimum
+/// width even when two large windows cannot fit side by side.
+pub fn placed_bounds(bounds: Rect, a: App, tile: Option<bool>) -> Rect {
+    if let Some(left) = tile {
+        let width = (bounds.w / 2. - 3.).max(a.minimum().0).min(bounds.w);
+        r(
+            if left { bounds.x } else { bounds.end() - width },
+            bounds.y,
+            width,
+            bounds.h,
+        )
+    } else {
+        bounds
+    }
+}
+
+impl Link {
+    pub fn local_app(&self) -> Option<App> {
+        let exe = std::path::Path::new(&self.executable)
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy();
+        if self.key == "microsoft.windows.explorer"
+            || self.name.eq_ignore_ascii_case("File Explorer")
+            || self.name == "Проводник"
+            || exe.eq_ignore_ascii_case("explorer.exe")
+        {
+            Some(Finder)
+        } else if self.key.contains("immersivecontrolpanel")
+            || exe.eq_ignore_ascii_case("SystemSettings.exe")
+        {
+            Some(Settings)
+        } else {
+            None
+        }
+    }
+}
+impl State {
+    pub fn import_pins(&mut self, force: bool) {
+        let mut windows: Vec<_> = self
+            .programs
+            .iter()
+            .filter_map(|l| l.pin_rank.map(|i| (i, l)))
+            .collect();
+        windows.sort_by_key(|(i, _)| *i);
+        let keys: Vec<_> = windows
+            .into_iter()
+            .filter(|(_, l)| l.local_app().is_none())
+            .map(|(_, l)| l.key.clone())
+            .take(56)
+            .collect();
+        if !force
+            && keys == self.pref.last_windows_pins
+            && self.pref.dock.contains(&Pin::Local(Settings))
+        {
+            return;
+        }
+        let mut pins = vec![Pin::Local(Finder), Pin::Local(Apps)];
+        for k in &keys {
+            let p = Pin::Windows(k.clone());
+            if !pins.contains(&p) {
+                pins.push(p)
+            }
+        }
+        if !force && !self.pref.last_windows_pins.is_empty() {
+            for p in &self.pref.dock {
+                if matches!(p,Pin::Windows(k) if self.pref.last_windows_pins.contains(k))
+                    || *p == Pin::Local(Settings)
+                {
+                    continue;
+                }
+                if !pins.contains(p) && pins.len() < 63 {
+                    pins.push(p.clone());
+                }
+            }
+        }
+        pins.push(Pin::Local(Settings));
+        self.pref.last_windows_pins = keys;
+        self.pref.dock = pins;
+        self.mark();
+    }
+}

@@ -1,0 +1,12 @@
+/target/
+*.exe
+*.pdb
+*.zip
+*.log
+*.bak
+*.tmp
+/shell.json
+/workspace.json
+/.env
+/.vscode/
+/.idea/
