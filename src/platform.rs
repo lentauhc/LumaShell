@@ -39,7 +39,7 @@ impl Drop for Apartment {
         unsafe { windows::Win32::System::Ole::OleUninitialize() }
     }
 }
-fn take(s: PWSTR) -> String {
+pub(crate) fn take(s: PWSTR) -> String {
     if s.is_null() {
         return String::new();
     }
@@ -858,6 +858,13 @@ pub fn manage_task(t: &Task, command: crate::model::WindowCommand) -> bool {
             .as_bool(),
             Close => PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0)).is_ok(),
         }
+    }
+}
+pub fn shutdown_dialog() -> Result<()> {
+    unsafe {
+        let shell: IShellDispatch4 =
+            CoCreateInstance(&Shell, None, CLSCTX_LOCAL_SERVER | CLSCTX_INPROC_SERVER)?;
+        shell.ShutdownWindows()
     }
 }
 pub fn show_desktop() -> Result<()> {

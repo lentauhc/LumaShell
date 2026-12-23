@@ -65,6 +65,17 @@ impl State {
             2 => self.screen.w - p.x,
             _ => self.screen.h - p.y,
         };
+        if self.panel == Panel::Launchpad
+            && self.fx(0)
+            && let Some(press) = &self.pressed
+            && matches!(press.hit.act, Act::Dismiss | Act::Launch(_))
+        {
+            let dx = p.x - press.p.x;
+            if self.plugins.swipe || dx.abs() > 8. && dx.abs() > (p.y - press.p.y).abs() {
+                self.swipe_grid(dx, false);
+                return true;
+            }
+        }
         if let Some(press) = &mut self.pressed {
             let delta = p.distance(press.p);
             if delta >= 4. {
@@ -81,10 +92,14 @@ impl State {
                     press.slider = position;
                     return moved;
                 }
-                Act::File(FilesCmd::Item(idx) | FilesCmd::Desk(idx))
+                Act::File(FilesCmd::Desk(idx)) if self.shell && dragged => {
+                    let center = hit.rect.mid();
+                    self.move_icon(idx, pt(center.x + dx, center.y + dy), false);
+                }
+                Act::File(FilesCmd::Item(idx))
                     if self.shell && dragged && delta > 7. && p.x >= 0. =>
                 {
-                    self.drag_selection(idx, matches!(hit.act, Act::File(FilesCmd::Desk(_))));
+                    self.drag_selection(idx, false);
                 }
                 Act::Widget(i) if dragged => {
                     let area = self.work_area().inset(12.);
@@ -289,6 +304,16 @@ impl State {
         let Some(press) = self.pressed.take() else {
             return;
         };
+        if self.panel == Panel::Launchpad
+            && self.fx(0)
+            && (self.plugins.swipe
+                || matches!(press.hit.act, Act::Dismiss | Act::Launch(_))
+                    && (p.x - press.p.x).abs() > 24.
+                    && (p.x - press.p.x).abs() > (p.y - press.p.y).abs())
+        {
+            self.swipe_grid(p.x - press.p.x, true);
+            return;
+        }
         let Hit { act, rect, .. } = press.hit;
         let current = self.hit(p);
         let double = self.last_click.is_some_and(|(time, prev, old)| {
@@ -320,6 +345,17 @@ impl State {
             }
             Act::Resize(_, _) | Act::Board | Act::Scroll(_) => return,
             Act::Widget(_) if press.dragged => return,
+            Act::File(FilesCmd::Desk(i))
+                if self.shell && (press.dragged || press.p.distance(p) >= 4.) =>
+            {
+                let center = rect.mid();
+                self.move_icon(
+                    i,
+                    pt(center.x + p.x - press.p.x, center.y + p.y - press.p.y),
+                    true,
+                );
+                return;
+            }
             Act::Dock(icon) if press.dragged => {
                 if let Some(from) = self.pin_of(icon)
                     && let Some(i) = self.pref.dock.iter().position(|k| k == &from)

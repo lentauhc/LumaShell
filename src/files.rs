@@ -26,6 +26,7 @@ pub enum Kind {
 }
 #[derive(Clone, Debug)]
 pub struct File {
+    pub explorer: Option<[i32; 4]>,
     pub path: PathBuf,
     pub name: String,
     pub lower: String,
@@ -63,6 +64,7 @@ impl File {
             }
         };
         Self {
+            explorer: None,
             path,
             name,
             lower,
@@ -279,11 +281,26 @@ impl Folder {
 }
 
 fn scan(path: &Path, hidden: bool, app: App) -> std::io::Result<Vec<File>> {
+    if app != Apps || path != platform::known(&windows::Win32::UI::Shell::FOLDERID_Desktop) {
+        return scan_dir(path, hidden, app);
+    }
+    let mut out = scan_dir(path, hidden, app).unwrap_or_default();
+    {
+        let public = platform::known(&windows::Win32::UI::Shell::FOLDERID_PublicDesktop);
+        if public.is_absolute() && public != path {
+            out.extend(scan_dir(&public, hidden, Apps).unwrap_or_default());
+        }
+    }
+    crate::desktop::explorer(&mut out);
+    Ok(out)
+}
+fn scan_dir(path: &Path, hidden: bool, app: App) -> std::io::Result<Vec<File>> {
     let mut out = Vec::new();
     for e in fs::read_dir(path)?.flatten() {
         let Ok(m) = e.metadata() else { continue };
         if !hidden
-            && (m.file_attributes() & 6 != 0 || e.file_name().to_string_lossy().starts_with('.'))
+            && (m.file_attributes() & 6 != 0
+                || app != Apps && e.file_name().to_string_lossy().starts_with('.'))
         {
             continue;
         }
@@ -305,6 +322,7 @@ fn scan(path: &Path, hidden: bool, app: App) -> std::io::Result<Vec<File>> {
             out.push(f);
         }
     }
+
     Ok(out)
 }
 pub enum Job {

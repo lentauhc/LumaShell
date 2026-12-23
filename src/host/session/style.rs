@@ -276,6 +276,38 @@ pub(super) fn controls(shell: &mut Session, dir: &Path, p: usize) -> TestResult<
             && shell.host.state.desktop.entries[1].desktop_label() == "План.2026",
         "desktop captions",
     )?;
+    let icon = shell.views[desk]
+        .hits()
+        .iter()
+        .find(|h| h.act == Act::File(F::Desk(1)))
+        .ok_or("desktop drag source")?
+        .rect
+        .mid();
+    let hwnd = shell.views[desk].hwnd;
+    let scale = shell.views[desk].scale;
+    let source = POINT {
+        x: (icon.x * scale).round() as i32,
+        y: (icon.y * scale).round() as i32,
+    };
+    let end = POINT {
+        x: width(shell.screens[0].rect) / 2 + 137,
+        y: height(shell.screens[0].rect) / 2 + 74,
+    };
+    shell.handle(hwnd, Event::Down(source, false, false))?;
+    shell.handle(hwnd, Event::Motion(end))?;
+    shell.pump()?;
+    ensure(
+        shell.host.state.layout.dragging.is_some(),
+        "desktop drag preview",
+    )?;
+    shell.handle(hwnd, Event::Up(end))?;
+    shell.pump()?;
+    ensure(
+        shell.host.state.pref.desktop_positions.contains_key(&doc)
+            && std::fs::read(&doc)? == b"untouched",
+        "desktop drag persistence",
+    )?;
+    report += "PASS desktop drag and original file preserved\n";
     context_item(
         shell,
         desk,

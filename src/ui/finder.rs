@@ -3,7 +3,7 @@ use FilesCmd as F;
 impl Ui<'_> {
     pub(super) fn file_icon(&self, f: &File, b: Rect) {
         let c = self.c;
-        if f.kind == Kind::Dir {
+        if f.kind == Kind::Dir && !self.art.extra.contains_key(&f.id()) {
             self.folder_icon(b, false);
             return;
         }
@@ -50,37 +50,23 @@ impl Ui<'_> {
     pub(super) fn desktop_files(&self) {
         let s = self.s;
         let c = self.c;
-        let area = s.work_area().inset(6.);
-        let rows = (area.h / 101.).floor() as usize;
-        if rows == 0 {
-            return;
-        }
-        for (i, f) in s
-            .desktop
-            .entries
-            .iter()
-            .take(rows * (area.w / 110.) as usize)
-            .enumerate()
-        {
-            let b = r(
-                area.end() - (1 + i / rows) as f32 * 110.,
-                area.y + (i % rows) as f32 * 101.,
-                106.,
-                96.,
-            );
+        for (i, f) in s.desktop.entries.iter().enumerate() {
+            let Some(b) = s.desktop_rect(i) else { continue };
             let act = Act::File(F::Desk(i));
             let selected = s.desktop.selected_at(i);
             if selected || self.over(b, act) {
                 c.round(b, 12., WHITE.a(if selected { 0.33 } else { 0.14 }));
             }
-            self.file_icon(f, b.row(6., 55.).sq(55.));
-            let name = b.row(63., 26.);
+            let d = (b.h * 0.58).min(b.w * 0.72);
+            self.file_icon(f, b.row(3., d).sq(d * s.icon_zoom(i)));
+            let name = b.row(d + 4., (b.h - d - 5.).max(1.));
             if selected {
                 c.round(name, 6., self.p.tint);
             }
             let label = f.desktop_label();
-            c.ctr(label, name.shift(0., 1.), 13., BLACK.a(0.62));
-            c.ctr(label, name, 13., WHITE);
+            let font = (b.h * 0.17).clamp(8., 13.);
+            c.ctr(label, name.shift(0., 1.), font, BLACK.a(0.62));
+            c.ctr(label, name, font, WHITE);
             self.region(b, act);
         }
     }

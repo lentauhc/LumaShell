@@ -13,6 +13,7 @@ use std::{
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Page {
+    Plugins,
     Shell,
     System,
     Input,
@@ -40,7 +41,7 @@ pub enum Page {
     Notifications,
     Widgets,
 }
-pub const PAGES: [Page; 23] = [
+pub const PAGES: [Page; 24] = [
     Page::Shell,
     Page::System,
     Page::Input,
@@ -64,10 +65,12 @@ pub const PAGES: [Page; 23] = [
     Page::Privacy,
     Page::Apps,
     Page::Storage,
+    Page::Plugins,
 ];
 impl Page {
     pub fn info(self, en: bool) -> (&'static str, &'static str, u32) {
         let (ru, eng, sym, col) = match self {
+            Self::Plugins => ("Плагины", "Plugins", "\u{e74c}", 0x9762db),
             Self::Shell => ("Оболочка", "Desktop shell", "\u{e737}", 0x1e75ef),
             Self::System => (
                 "Параметры Windows",
@@ -119,6 +122,7 @@ impl Page {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Menu {
+    Tray,
     Apple,
     App,
     File,
@@ -174,6 +178,7 @@ pub enum Icon {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Toggle {
+    Fx(usize),
     WallpaperPause,
     WallpaperPower,
     WallpaperCovered,
@@ -286,6 +291,9 @@ pub enum Edit {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Act {
+    Plugin(usize),
+    TrayItem(u64),
+    Speed(u8),
     InstallUpdate,
     Fit(u8),
     FrameRate(u32),
@@ -293,6 +301,7 @@ pub enum Act {
     Manage(isize, WindowCommand),
     WindowsPage(usize),
     ImportPins,
+    ImportDesktop,
     None,
     Block,
     Desktop,
@@ -529,6 +538,7 @@ pub enum Effect {
     RefreshTasks,
 }
 pub struct State {
+    pub plugins: crate::host::session::plugins::Plugins,
     pub pref: Prefs,
     pub screen: Rect,
     pub dpi: f32,
@@ -556,6 +566,7 @@ pub struct State {
     pub wins: Vec<Window>,
     pub leaving: Option<Leaving>,
     pub on_desktop: bool,
+    pub layout: crate::desktop::Layout,
     pub nav: Option<usize>,
     pub panel: Panel,
     pub anchor: Rect,
@@ -636,6 +647,8 @@ impl State {
             wins: vec![],
             leaving: None,
             on_desktop: true,
+            layout: Default::default(),
+            plugins: Default::default(),
             nav: None,
             panel: Panel::Closed,
             anchor: Rect::default(),

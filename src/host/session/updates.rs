@@ -28,7 +28,7 @@ impl Drop for Internet {
 }
 
 // Synchronous WinHTTP on a short-lived worker. Never block the message loop.
-fn get(host: &str, path: &str, limit: usize) -> Option<Vec<u8>> {
+pub(super) fn get(host: &str, path: &str, limit: usize) -> Option<Vec<u8>> {
     unsafe {
         let session = Internet::wrap(WinHttpOpen(
             w!("LumaShell"),
@@ -142,11 +142,13 @@ fn latest(current: &str) -> Option<Offer> {
 }
 
 fn verified(data: &[u8], offer: &Offer) -> bool {
+    data.len() == offer.size && matches_digest(data, &offer.digest)
+}
+pub(super) fn matches_digest(data: &[u8], digest: &str) -> bool {
     let mut hash = [0u8; 32];
-    data.len() == offer.size
-        && data.starts_with(b"MZ")
+    data.starts_with(b"MZ")
         && unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, data, &mut hash) }.is_ok()
-        && hash.iter().map(|b| format!("{b:02x}")).collect::<String>() == offer.digest
+        && hash.iter().map(|b| format!("{b:02x}")).collect::<String>() == digest
 }
 
 fn download(offer: &Offer) -> Option<Vec<u8>> {

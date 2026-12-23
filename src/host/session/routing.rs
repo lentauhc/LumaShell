@@ -351,6 +351,8 @@ pub(super) struct Router {
     hooks: Hooks,
     finder: Option<Watch>,
     desktop: Option<Watch>,
+    public_desktop: Option<Watch>,
+    public_path: Option<PathBuf>,
     pins: Vec<u8>,
     poll: Option<Instant>,
 }
@@ -387,7 +389,13 @@ impl Session {
             s.reread(Finder);
         }
         if s.pref.show_desktop
-            && Watch::changed(&mut r.desktop, &s.desktop.path)
+            && (Watch::changed(&mut r.desktop, &s.desktop.path)
+                || Watch::changed(
+                    &mut r.public_desktop,
+                    r.public_path.get_or_insert_with(|| {
+                        platform::known(&windows::Win32::UI::Shell::FOLDERID_PublicDesktop)
+                    }),
+                ))
             && !s.desktop.loading
         {
             s.reread(Apps);

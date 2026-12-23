@@ -14,6 +14,28 @@ impl State {
             };
         }
         match m {
+            Menu::Tray => {
+                if s.plugins.buttons.is_empty() {
+                    item(
+                        if s.plugins.tray_pending() {
+                            t("Чтение трея…", "Reading tray…")
+                        } else {
+                            t("Трей Windows недоступен", "Windows tray unavailable")
+                        },
+                        "",
+                        Act::None,
+                    );
+                }
+                for (id, name) in &s.plugins.buttons {
+                    item(name, "", Act::TrayItem(*id));
+                }
+                sep!();
+                item(
+                    t("Настроить плагины…", "Plugin settings…"),
+                    "",
+                    Act::Page(Page::Plugins),
+                );
+            }
             Menu::Apple => {
                 item(
                     t("Об этом компьютере", "About This PC"),
@@ -373,7 +395,7 @@ impl State {
                     if s.pref.show_desktop {
                         t("Скрыть все значки", "Hide Desktop Icons")
                     } else {
-                        t("Показать значки", "Show Desktop Icons")
+                        t("Показать все значки", "Show Desktop Icons")
                     },
                     "",
                     Act::Toggle(Toggle::Desktop),
@@ -573,6 +595,11 @@ impl State {
                                 t("Скрыть с рабочего стола", "Hide from Desktop"),
                                 "",
                                 Act::File(F::HideDesktopItems),
+                            );
+                            item(
+                                t("Скрыть все значки", "Hide all desktop icons"),
+                                "",
+                                Act::Toggle(Toggle::Desktop),
                             );
                         }
                         sep!();
@@ -887,7 +914,7 @@ impl Ui<'_> {
                 }
                 meter(
                     b.sub(13., 184., 330., 73.),
-                    t("Яркость Luma", "Luma Brightness"),
+                    t("Яркость экрана", "Screen Brightness"),
                     "\u{e706}",
                     s.pref.dim,
                     Slide::Dim,

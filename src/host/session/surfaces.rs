@@ -557,6 +557,7 @@ impl View {
     }
     pub fn context(&mut self, s: &mut State, d: Display) {
         d.apply(s);
+        s.layout.display = self.display;
         if self.role.client().is_some() {
             s.screen = r(
                 0.,
@@ -615,10 +616,15 @@ impl View {
         if matches!(self.role, Dock | Overlay) {
             s.arrange_dock();
             self.moving = s.animating;
+            if self.role == Overlay && s.panel == Panel::Launchpad {
+                self.moving |= s.animate_grid();
+            }
+        } else if self.role == Desktop {
+            self.moving = s.animate_icon();
         }
         let dock_preview = self.role == Client(Settings) && s.settings.page == Page::Dock;
         if dock_preview || !matches!(self.role, Top | Notice | Update | Client(Settings)) {
-            if self.art.extra.len() > 360 {
+            if self.art.extra.len() > 360 + s.desktop.entries.len() {
                 self.art.extra.retain(|k, _| !k.starts_with("file:"));
             }
             if self.role == Dock || dock_preview {

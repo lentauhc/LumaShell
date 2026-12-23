@@ -40,7 +40,12 @@ impl Ui<'_> {
             }
             let mut rows = 0;
             for (i, pg2) in PAGES.into_iter().enumerate() {
-                if !s.shell && matches!(pg2, Page::Shell | Page::Input | Page::System) {
+                if !s.shell
+                    && matches!(
+                        pg2,
+                        Page::Plugins | Page::Shell | Page::Input | Page::System
+                    )
+                {
                     continue;
                 }
                 let (title, icon, color) = pg2.info(s.en());
@@ -51,7 +56,7 @@ impl Ui<'_> {
                 {
                     continue;
                 }
-                if q.is_empty() && matches!(i, 3 | 5 | 14 | 18 | 20) {
+                if q.is_empty() && matches!(i, 3 | 5 | 14 | 18 | 20 | 23) {
                     y += 14.;
                 }
                 let row = r(side.x + 10., y, sw - 20., 32.);
@@ -637,6 +642,17 @@ impl Rows<'_, '_> {
             ),
         ]);
         if s.shell {
+            let b = self.group(1);
+            self.action(
+                b,
+                0,
+                u.t(
+                    "Вернуть расположение из Windows",
+                    "Restore Windows icon layout",
+                ),
+                "",
+                Act::ImportDesktop,
+            );
             self.note(u.t("Чтобы скрыть отдельный значок, нажмите на него правой кнопкой и выберите «Скрыть с рабочего стола». Файл останется в Finder.","Right-click a desktop icon and choose Hide from Desktop. Its file remains in Finder."));
             if !f.hidden_desktop_items.is_empty() {
                 self.section(u.t("Скрытые значки", "Hidden icons"));
@@ -676,6 +692,70 @@ impl Rows<'_, '_> {
         let p = &u.p;
         let pct = |n: f32| format!("{:.0}%", n * 100.);
         match pg {
+            Page::Plugins => {
+                self.note(t("Плагины скачиваются по отдельности с GitHub. После загрузки нажмите «Применить».","Plugins download separately from GitHub. Select Apply after downloading."));
+                for (i, name) in ["Tray", "Animations"].iter().enumerate() {
+                    let busy = s.plugins.busy(i);
+                    let label = if busy {
+                        t("Загрузка…", "Downloading…")
+                    } else if s.plugins.active(i) {
+                        t("Отключить", "Disable")
+                    } else if s.plugins.installed(i) {
+                        t("Применить", "Apply")
+                    } else {
+                        t("Скачать", "Download")
+                    };
+                    let b = self.group(1);
+                    self.action(
+                        b,
+                        0,
+                        name,
+                        label,
+                        if busy { Act::None } else { Act::Plugin(i) },
+                    );
+                    if i == 0 {
+                        self.note(t("Значок «•••» в верхней панели открывает область уведомлений Windows. Выберите скрытые значки для доступа к меню приложений.","Use ••• in the menu bar for the Windows tray. Select hidden icons to use app menus."));
+                    } else {
+                        self.note(t("Проведите мышью влево или вправо с зажатой левой кнопкой, чтобы сменить страницу Launchpad.","Hold the left mouse button and swipe horizontally in Launchpad."));
+                    }
+                }
+                if s.plugins.active(1) {
+                    self.toggles(&[
+                        (
+                            t("Листание страниц", "Page transitions"),
+                            Toggle::Fx(0),
+                            f.fx[0],
+                        ),
+                        (
+                            t("Увеличение значков при наведении", "Desktop hover zoom"),
+                            Toggle::Fx(1),
+                            f.fx[1],
+                        ),
+                        (
+                            t("Открытие Launchpad", "Launchpad entrance"),
+                            Toggle::Fx(2),
+                            f.fx[2],
+                        ),
+                    ]);
+                    self.section(t("Скорость", "Speed"));
+                    let b = self.take(33., 12.);
+                    u.segment(
+                        b,
+                        &[
+                            (t("Медленно", "Slow"), Act::Speed(0)),
+                            (t("Обычно", "Normal"), Act::Speed(1)),
+                            (t("Быстро", "Fast"), Act::Speed(2)),
+                        ],
+                        f.speed as usize,
+                    );
+                    if !f.motion {
+                        self.note(t(
+                            "Включите анимации интерфейса, чтобы увидеть эффекты.",
+                            "Enable interface motion to see effects.",
+                        ));
+                    }
+                }
+            }
             Page::Shell => self.shell(),
             Page::Input => self.input_devices(),
             Page::System => self.system(),
@@ -917,7 +997,7 @@ impl Rows<'_, '_> {
                 self.range(
                     b,
                     1,
-                    t("Яркость Luma", "Luma brightness"),
+                    t("Яркость всего экрана", "Screen brightness"),
                     Slide::Dim,
                     (f.dim - 0.35) / 0.65,
                     &pct(f.dim),

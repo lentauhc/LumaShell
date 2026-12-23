@@ -4,8 +4,10 @@
 use super::*;
 use windows::core::{BOOL, HSTRING};
 mod background;
+mod dimmer;
 mod fullscreen;
 mod keys;
+pub(crate) mod plugins;
 pub mod rescue;
 mod routing;
 mod surfaces;
@@ -61,6 +63,16 @@ unsafe extern "system" fn session_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM
     unsafe {
         match msg {
             WM_DESTROY | WM_NCDESTROY => return DefWindowProcW(h, msg, wp, lp),
+            WM_SYSKEYDOWN
+                if wp.0 == VK_F4.0 as usize
+                    && held(VK_MENU)
+                    && rescue::class_of(h) == "Luma.Shell.Desktop.2" =>
+            {
+                if lp.0 & (1 << 30) == 0 {
+                    enqueue(h, Event::Key(VK_F4, false, false, true));
+                }
+                return LRESULT(0);
+            }
             WM_NCCALCSIZE if GetWindowLongPtrW(h, GWL_STYLE) & WS_THICKFRAME.0 as isize != 0 => {
                 return LRESULT(0);
             }
@@ -228,6 +240,7 @@ struct Session {
     router: routing::Router,
     background: background::Background,
     updates: updates::Updater,
+    dimmer: dimmer::Dimmer,
     started: bool,
     applied: bool,
     bar_refresh: bool,
@@ -272,6 +285,9 @@ impl Session {
         let hwnd = controller(TESTING.get())?;
         let mut host = Host::init(hwnd, prefs, path)?;
         host.state.shell = true;
+        if !TESTING.get() {
+            host.state.init_plugins();
+        }
         host.state.settings.page = Page::Shell;
         host.state.input = crate::settings_db::InputValues::current();
         host.state.effects.push(Effect::Job(Job::Settings));
@@ -290,6 +306,7 @@ impl Session {
             router: Default::default(),
             background: Default::default(),
             updates: Default::default(),
+            dimmer: Default::default(),
             started: false,
             applied: false,
             bar_refresh: false,
@@ -344,6 +361,9 @@ impl Session {
         }
     }
     fn build_desktops(&mut self) -> TestResult {
+        self.dimmer.reset();
+        self.host.state.layout.monitors = self.screens.iter().map(|d| d.rect).collect();
+        self.host.state.layout.slots.clear();
         self.drag = None;
         self.target = self.target.min(self.screens.len() - 1);
         self.views.retain(|v| v.role.client().is_some());
@@ -491,6 +511,17 @@ impl Session {
             return Ok(());
         };
         let role = self.views[idx].role;
+        if role == Desktop && matches!(e, Event::Key(VK_F4, _, _, true)) {
+            if !TESTING.get()
+                && unsafe { GetForegroundWindow() } == h
+                && platform::shutdown_dialog().is_err()
+            {
+                self.host
+                    .state
+                    .notify("Не удалось открыть диалог Windows", None);
+            }
+            return Ok(());
+        }
         let display = self.views[idx].display;
         let d = self.screens[display];
         match e {
@@ -562,7 +593,13 @@ impl Session {
                 return Ok(());
             }
             Event::Cancel => {
+                if self.host.state.plugins.swipe {
+                    self.host.state.swipe_grid(0., true);
+                }
                 self.drag = None;
+                if self.host.state.layout.dragging.take().is_some() {
+                    self.repaint(true);
+                }
                 if self.host.state.pressed.take().is_some() {
                     self.views[idx].render = true;
                 }
@@ -675,6 +712,12 @@ impl Session {
             s.anchor = s.anchor.shift(pos.x, pos.y);
         }
         v.finish(s);
+        if role == Desktop && s.layout.dragging.is_some() {
+            for desk in self.views.iter_mut().filter(|d| d.role == Desktop) {
+                desk.render = true;
+            }
+            return Ok(());
+        }
         if !local {
             v.render = true;
             self.repaint(matches!(role, Desktop | Client(Settings)));
@@ -942,6 +985,11 @@ impl Session {
         if let Some(i) = front {
             self.views[i].front();
         }
+        self.dimmer.sync(
+            &self.screens,
+            self.host.state.pref.dim,
+            front.is_some() || reinstate,
+        )?;
         if drew {
             self.last_frame = Instant::now();
         }
@@ -1198,6 +1246,9 @@ impl Session {
             return Ok(());
         }
         self.host.replies();
+        if self.host.state.poll_plugins() {
+            self.repaint(true);
+        }
         self.host.tick();
         if self
             .host

@@ -96,6 +96,9 @@ pub fn draw(s: &mut State, c: &Canvas, art: &Art) {
     scene(s, c, art, Scene::All);
 }
 pub fn scene(s: &mut State, c: &Canvas, art: &Art, scene: Scene) {
+    if matches!(scene, Scene::All | Scene::Wallpaper(_)) {
+        s.arrange_desktop();
+    }
     let hits = std::mem::take(&mut s.hits);
     let areas = std::mem::take(&mut s.areas);
     let u = Ui {
@@ -113,22 +116,19 @@ pub fn scene(s: &mut State, c: &Canvas, art: &Art, scene: Scene) {
     u.areas.borrow_mut().clear();
     match scene {
         Scene::All => u.render(),
-        Scene::Wallpaper(primary) => {
+        Scene::Wallpaper(_primary) => {
             match s.pref.wallpaper_fit {
                 1 => c.fit(&art.wall, s.screen),
                 2 => c.bitmap(&art.wall, s.screen, None, 1.),
                 _ => c.cover(&art.wall, s.screen, 0., 1.),
             }
             u.region(s.screen, Act::Desktop);
-            if primary && s.pref.show_desktop {
+            if s.pref.show_desktop {
                 u.desktop_files();
             }
             u.widgets();
             if s.pref.warm {
                 c.rect(s.screen, rgb(0xff8b31).a(0.135));
-            }
-            if s.pref.dim < 1. {
-                c.rect(s.screen, BLACK.a(1. - s.pref.dim));
             }
         }
         Scene::Client(app) => {

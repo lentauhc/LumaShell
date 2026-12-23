@@ -214,6 +214,10 @@ pub struct Prefs {
     pub indicators: bool,
     pub recent: bool,
     pub show_desktop: bool,
+    pub plugins: [bool; 2],
+    pub fx: [bool; 3],
+    pub speed: u8,
+    pub desktop_positions: std::collections::BTreeMap<PathBuf, [i32; 2]>,
     pub hidden_desktop_items: std::collections::BTreeSet<PathBuf>,
     pub motion: bool,
     pub scale: f32,
@@ -275,6 +279,10 @@ impl Default for Prefs {
             indicators: true,
             recent: false,
             show_desktop: false,
+            plugins: [false; 2],
+            fx: [true; 3],
+            speed: 1,
+            desktop_positions: Default::default(),
             hidden_desktop_items: Default::default(),
             motion: true,
             scale: 1.,
@@ -345,6 +353,7 @@ impl Prefs {
         pref.dock_size = pref.dock_size.clamp(28., 78.);
         pref.zoom = pref.zoom.clamp(1.1, 2.1);
         pref.scale = pref.scale.clamp(0.8, 1.5);
+        pref.speed = pref.speed.min(2);
         pref.dim = pref.dim.clamp(0.35, 1.);
         pref.dock
             .retain(|p| !matches!(p, Pin::Local(Downloads | Trash)));
@@ -380,6 +389,8 @@ impl Prefs {
             contacts: std::mem::take(&mut self.contacts),
             strokes: std::mem::take(&mut self.strokes),
             pinned_dirs: std::mem::take(&mut self.pinned_dirs),
+            desktop_positions: std::mem::take(&mut self.desktop_positions),
+            show_desktop: self.show_desktop,
             hidden_desktop_items: std::mem::take(&mut self.hidden_desktop_items),
             overrides: std::mem::take(&mut self.overrides),
             english: self.english,

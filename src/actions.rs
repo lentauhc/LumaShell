@@ -8,6 +8,12 @@ impl State {
         self.nav = None;
         self.anchor = anchor;
         self.panel = panel;
+        if panel == Panel::Menu(Menu::Tray) {
+            self.tray_action(None);
+        }
+        if panel == Panel::Launchpad {
+            self.plugins.reset_page();
+        }
         if panel != Panel::Menu(Menu::Launcher) {
             self.panel_since = Instant::now();
         }
@@ -369,6 +375,7 @@ impl State {
             Toggle::Hide => &mut f.hide,
             Toggle::Indicators => &mut f.indicators,
             Toggle::Recent => &mut f.recent,
+            Toggle::Fx(i) => &mut f.fx[i],
             Toggle::Desktop => &mut f.show_desktop,
             Toggle::Motion => &mut f.motion,
             Toggle::Names => &mut f.show_names,
@@ -464,11 +471,26 @@ impl State {
             self.dismiss();
         }
         match act {
+            Act::Plugin(i) => self.plugin_action(i),
+            Act::Speed(i) => {
+                self.pref.speed = i.min(2);
+                self.mark();
+            }
+            Act::TrayItem(id) => self.tray_action(Some(id)),
             Act::InstallUpdate => self.effects.push(Effect::InstallUpdate),
             Act::WindowsPage(i) => {
                 if let Some(p) = self.catalog.pages.get(i) {
                     self.open(p.url());
                 }
+            }
+            Act::ImportDesktop => {
+                self.pref.desktop_positions.clear();
+                self.pref.show_desktop = true;
+                self.layout.slots.clear();
+                if let Some(dir) = self.folders.get(1).cloned() {
+                    self.read(Apps, dir, false);
+                }
+                self.mark();
             }
             Act::ImportPins => {
                 self.pref.sync_pins = true;
@@ -1023,6 +1045,9 @@ impl State {
         )));
     }
     pub fn read_reply(&mut self, a: App, ticket: u64, mut entries: Option<Vec<File>>) {
+        if a == Apps && self.desktop.ticket == ticket {
+            self.layout.slots.clear();
+        }
         // Apply the *current* exclusions even to scans started before hiding an icon.
         if a == Apps
             && let Some(files) = entries.as_mut()
@@ -1103,10 +1128,11 @@ impl State {
                         _ => None,
                     };
                     if let Some(f) = v
-                        && matches!(
-                            f.kind,
-                            Kind::Image | Kind::AppFile | Kind::Other | Kind::Pdf
-                        )
+                        && (matches!(cmd, FilesCmd::Desk(_))
+                            || matches!(
+                                f.kind,
+                                Kind::Image | Kind::AppFile | Kind::Other | Kind::Pdf
+                            ))
                     {
                         let key = f.id();
                         if !self.requests.contains(&key) {

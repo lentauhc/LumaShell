@@ -94,8 +94,15 @@ pub(super) fn run(shell: &mut Session, dir: &Path) -> TestResult {
         shell.pump()?;
         std::thread::sleep(Duration::from_millis(15));
     }
+    shell.dimmer.sync(&shell.screens, 0.5, true)?;
+    ensure(
+        shell.dimmer.verify(shell.screens.len()),
+        "brightness coverage",
+    )?;
+    shell.dimmer.sync(&shell.screens, 1., true)?;
+    ensure(shell.dimmer.verify(0), "brightness cleanup")?;
     let mut report = format!(
-        "Luma Shell v{}\nDetected {} displays\n",
+        "Luma Shell v{}\nDetected {} displays\nPASS click-through brightness per display and removal at 100%\n",
         env!("CARGO_PKG_VERSION"),
         shell.screens.len()
     );
@@ -105,6 +112,28 @@ pub(super) fn run(shell: &mut Session, dir: &Path) -> TestResult {
         "recovery agent not running",
     )?;
     let s = &shell.host.state;
+    let shown = shell
+        .views
+        .iter()
+        .filter(|v| v.role == Desktop)
+        .flat_map(|v| v.hits())
+        .filter(|h| matches!(h.act, Act::File(FilesCmd::Desk(_))))
+        .count();
+    if !s.desktop.loading && s.pref.show_desktop {
+        ensure(
+            shown == s.desktop.entries.len(),
+            "desktop icon count across all displays",
+        )?;
+        report += &format!(
+            "PASS desktop icons {shown} / {}, with Explorer positions {}\n",
+            s.desktop.entries.len(),
+            s.desktop
+                .entries
+                .iter()
+                .filter(|f| f.explorer.is_some())
+                .count()
+        );
+    }
     let indexed = s.catalog.items.len();
     report += &format!(
         "Settings {} destinations / {} localized Windows search entries\n",
@@ -301,6 +330,7 @@ pub(super) fn run(shell: &mut Session, dir: &Path) -> TestResult {
         (Page::System, "system"),
         (Page::Section(0), "category"),
         (Page::Input, "input"),
+        (Page::Plugins, "plugins"),
         (Page::Shell, "shell"),
     ] {
         shell.host.state.page(page);

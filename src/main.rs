@@ -3,6 +3,7 @@ mod actions;
 mod app_icon;
 mod assets;
 mod data;
+mod desktop;
 mod fileops;
 mod files;
 mod finder;

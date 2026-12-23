@@ -398,6 +398,12 @@ impl Ui<'_> {
             if s.pref.percent { 88. } else { 45. },
             "battery",
         );
+        item(
+            s.plugins.active(0),
+            Panel::Menu(Menu::Tray),
+            34.,
+            "\u{e712}",
+        );
         item(s.pref.focus, Panel::Center, 33., "\u{e708}");
         let available = x;
         let b = r(8., 1., 39., 32.);

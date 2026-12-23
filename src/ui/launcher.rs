@@ -79,41 +79,50 @@ impl Ui<'_> {
         let cell_w = (grid.w / cols as f32).min(162.);
         let cell_h = (grid.h / rows as f32).min(154.);
         let gx = grid.cx() - cell_w * cols as f32 / 2.;
-        let total_rows = icons
-            .len()
-            .saturating_sub(q.page * q.capacity)
-            .min(q.capacity)
-            .div_ceil(cols);
-        let gy = grid.y + ((grid.h - cell_h * total_rows as f32) * 0.22).max(0.);
-        let d = (cell_h * 0.55).min(cell_w * 0.67).min(78.);
-        for (i, &icon) in icons
-            .iter()
-            .skip(q.page * q.capacity)
-            .take(q.capacity)
-            .enumerate()
-        {
-            let b = r(
-                gx + (i % cols) as f32 * cell_w,
-                gy + (i / cols) as f32 * cell_h,
-                cell_w,
-                cell_h,
-            );
-            let act = Act::Launch(icon);
-            let sel = i + q.capacity * q.page == q.sel && (!q.text.is_empty() || q.sel != 0);
-            let active = self.over(b, act);
-            if sel || active {
-                c.round(b.inset(6.), 23., WHITE.a(if active { 0.14 } else { 0.08 }));
-                if sel {
-                    c.rim(b.inset(6.), 23., WHITE.a(0.39), 1.1);
+        let location = if s.fx(0) {
+            s.plugins.page
+        } else {
+            q.page as f32
+        };
+        let scale = s.entry_scale();
+        for page in location.floor() as usize..=location.ceil() as usize {
+            let gx = gx + (page as f32 - location) * s.screen.w;
+            let total_rows = icons
+                .len()
+                .saturating_sub(page * q.capacity)
+                .min(q.capacity)
+                .div_ceil(cols);
+            let gy = grid.y + ((grid.h - cell_h * total_rows as f32) * 0.22).max(0.);
+            let d = (cell_h * 0.55).min(cell_w * 0.67).min(78.);
+            for (i, &icon) in icons
+                .iter()
+                .skip(page * q.capacity)
+                .take(q.capacity)
+                .enumerate()
+            {
+                let b = r(
+                    gx + (i % cols) as f32 * cell_w,
+                    gy + (i / cols) as f32 * cell_h,
+                    cell_w,
+                    cell_h,
+                );
+                let act = Act::Launch(icon);
+                let sel = i + q.capacity * page == q.sel && (!q.text.is_empty() || q.sel != 0);
+                let active = self.over(b, act);
+                if sel || active {
+                    c.round(b.inset(6.), 23., WHITE.a(if active { 0.14 } else { 0.08 }));
+                    if sel {
+                        c.rim(b.inset(6.), 23., WHITE.a(0.39), 1.1);
+                    }
                 }
+                let a = b.sq(d * scale).shift(0., -11.);
+                self.app_icon(icon, if active { a.inset(-2.) } else { a });
+                let z = r(b.x + 4., a.bot() + 6., b.w - 8., 24.);
+                let title = s.title(icon);
+                c.ctr(title, z.shift(0., 1.), 14., BLACK.a(0.48));
+                c.ctr(title, z, 14., WHITE);
+                self.region(b, act);
             }
-            let a = b.sq(d).shift(0., -11.);
-            self.app_icon(icon, if active { a.inset(-2.) } else { a });
-            let z = r(b.x + 4., a.bot() + 6., b.w - 8., 24.);
-            let title = s.title(icon);
-            c.ctr(title, z.shift(0., 1.), 14., BLACK.a(0.48));
-            c.ctr(title, z, 14., WHITE);
-            self.region(b, act);
         }
         if icons.is_empty() {
             let msg = if !s.loaded {
@@ -133,8 +142,8 @@ impl Ui<'_> {
                 c.dot(
                     x,
                     y,
-                    if start + i == q.page { 4. } else { 3.4 },
-                    WHITE.a(if start + i == q.page { 1. } else { 0.38 }),
+                    3.4 + 0.6 * (1. - (location - (start + i) as f32).abs()).max(0.),
+                    WHITE.a(0.38 + 0.62 * (1. - (location - (start + i) as f32).abs()).max(0.)),
                 );
                 self.region(r(x - 9., y - 12., 18., 24.), Act::GridPage(start + i));
             }

@@ -527,7 +527,7 @@ impl Host {
                     if let Some(px) = px
                         && let Ok(im) = px.upload(&self.canvas)
                     {
-                        if self.art.extra.len() > s.programs.len() + 450 {
+                        if self.art.extra.len() > s.programs.len() + s.desktop.entries.len() + 450 {
                             self.art.extra.retain(|key, _| !key.starts_with("file:"));
                             self.art
                                 .extra_src
