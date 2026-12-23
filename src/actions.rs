@@ -464,6 +464,7 @@ impl State {
             self.dismiss();
         }
         match act {
+            Act::InstallUpdate => self.effects.push(Effect::InstallUpdate),
             Act::WindowsPage(i) => {
                 if let Some(p) = self.catalog.pages.get(i) {
                     self.open(p.url());

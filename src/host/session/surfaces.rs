@@ -143,6 +143,7 @@ pub(super) enum Role {
     Overlay,
     Client(App),
     Notice,
+    Update,
 }
 use Role::*;
 impl Role {
@@ -172,6 +173,32 @@ impl Role {
                 2 => at(r.right - edge.min(w), y, edge.min(w), h),
                 _ => at(x, r.bottom - edge.min(h), w, edge.min(h)),
             },
+            Update => {
+                // Use the free corner next to the Dock when it fits, including
+                // the extra space occupied during icon magnification.
+                let span = w as f32 / scale;
+                let count = s.dock_items.len() as f32;
+                let size = s.dock_icon_size(span, count);
+                let dock_width = size * (count * 55.36 / 42. + 1.025 + (zoom - 1.) * 3.35);
+                let left = if s.pref.side == 1 {
+                    s.pref.dock_size * 1.75 + 14.
+                } else {
+                    10.
+                };
+                let bottom = if s.pref.side == 0 && (span - dock_width) * 0.5 < 144. {
+                    size * (1.0 + zoom).max(1.75) + 14.
+                } else {
+                    12.
+                };
+                let bw = (126. * scale).ceil() as i32;
+                let bh = (44. * scale).ceil() as i32;
+                at(
+                    x + (left * scale) as i32,
+                    r.bottom - bh - (bottom * scale) as i32,
+                    bw,
+                    bh,
+                )
+            }
             Notice => {
                 let nw = ((392. * scale).ceil() as i32).min(w);
                 at(r.right - nw, y, nw, ((154. * scale).ceil() as i32).min(h))
@@ -378,6 +405,7 @@ impl View {
                 match role {
                     Top => "Luma Menu",
                     Dock => "Luma Dock",
+                    Update => "Luma Update",
                     _ => "Luma Notification",
                 },
                 WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
@@ -589,7 +617,7 @@ impl View {
             self.moving = s.animating;
         }
         let dock_preview = self.role == Client(Settings) && s.settings.page == Page::Dock;
-        if dock_preview || !matches!(self.role, Top | Notice | Client(Settings)) {
+        if dock_preview || !matches!(self.role, Top | Notice | Update | Client(Settings)) {
             if self.art.extra.len() > 360 {
                 self.art.extra.retain(|k, _| !k.starts_with("file:"));
             }
@@ -641,7 +669,11 @@ impl View {
                 _ => {
                     c.clear_alpha();
                     c.transform(1., origin, pt(0., 0.));
-                    ui::Scene::Toast
+                    if self.role == Update {
+                        ui::Scene::Update(origin)
+                    } else {
+                        ui::Scene::Toast
+                    }
                 }
             };
             ui::scene(s, c, &self.art, scene);

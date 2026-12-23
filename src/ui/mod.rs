@@ -90,6 +90,7 @@ pub enum Scene {
     Client(App),
     Overlay,
     Toast,
+    Update(Point),
 }
 pub fn draw(s: &mut State, c: &Canvas, art: &Art) {
     scene(s, c, art, Scene::All);
@@ -150,6 +151,26 @@ pub fn scene(s: &mut State, c: &Canvas, art: &Art, scene: Scene) {
             u.popup();
         }
         Scene::Toast => u.toast(),
+        Scene::Update(origin) => {
+            let b = r(origin.x + 7., origin.y + 6., 112., 30.);
+            let hot = u.over(b, Act::InstallUpdate);
+            c.shadow(b, 15., 5., 2., 0.16);
+            c.round(b, 15., u.p.base.a(if hot { 0.98 } else { 0.89 }));
+            c.rim(
+                b.inset(0.5),
+                14.5,
+                WHITE.a(if u.p.dark { 0.21 } else { 0.72 }),
+                1.,
+            );
+            c.sym("\u{e118}", b.sub(10., 0., 18., 30.), 14., u.p.tint);
+            c.ctr(
+                u.t("Обновить", "Update"),
+                b.sub(28., 0., 76., 30.),
+                13.,
+                u.p.ink,
+            );
+            u.region(b, Act::InstallUpdate);
+        }
     }
     let Ui {
         hits,

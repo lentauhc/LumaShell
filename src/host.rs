@@ -666,6 +666,7 @@ impl Host {
                     let _ = self.workers.send.send(job);
                 }
                 Effect::Resize => self.resize = true,
+                Effect::InstallUpdate => (), // Handled by the multi-display session.
                 Effect::RefreshTasks => {
                     s.tasks = platform::tasks();
                     self.render = true;

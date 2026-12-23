@@ -286,6 +286,7 @@ pub enum Edit {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Act {
+    InstallUpdate,
     Fit(u8),
     FrameRate(u32),
     RecentWall(usize),
@@ -504,6 +505,7 @@ pub enum WindowCommand {
     Close,
 }
 pub enum Effect {
+    InstallUpdate,
     DesktopChanged,
     MediaWall(PathBuf),
     Manage(Task, WindowCommand),

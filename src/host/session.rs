@@ -9,6 +9,7 @@ mod keys;
 pub mod rescue;
 mod routing;
 mod surfaces;
+mod updates;
 use surfaces::*;
 
 const OWNER_CLASS: PCWSTR = w!("Luma.Shell.Owner.2");
@@ -206,7 +207,7 @@ fn profile(test: Option<&Path>) -> TestResult<(Prefs, PathBuf)> {
     Ok((p, file))
 }
 
-use Role::{Client, Desktop, Dock, Notice, Overlay, Top};
+use Role::{Client, Desktop, Dock, Notice, Overlay, Top, Update};
 #[derive(Clone, Copy)]
 struct Drag {
     hwnd: HWND,
@@ -226,6 +227,7 @@ struct Session {
     guard: Option<rescue::Guard>,
     router: routing::Router,
     background: background::Background,
+    updates: updates::Updater,
     started: bool,
     applied: bool,
     bar_refresh: bool,
@@ -287,6 +289,7 @@ impl Session {
             guard: None,
             router: Default::default(),
             background: Default::default(),
+            updates: Default::default(),
             started: false,
             applied: false,
             bar_refresh: false,
@@ -790,6 +793,9 @@ impl Session {
         let previous = old != Panel::Closed;
         let opened = panel != Panel::Closed;
         let notice = s.toast.is_some();
+        let offer = self.updates.available()
+            && !opened
+            && !self.fullscreen.first().copied().unwrap_or_default();
         let target = self.target;
         let restore_focus = previous
             && !opened
@@ -802,6 +808,7 @@ impl Session {
             Client(a) => s.win(a).is_some(),
             Overlay => opened && v.display == target,
             Notice => notice && v.display == target,
+            Update => offer && v.display == 0,
             _ => true,
         });
         if previous && !opened {
@@ -836,6 +843,9 @@ impl Session {
             self.add(Notice, target)?;
         }
         self.last_notice = notice;
+        if offer && self.which(Update, 0).is_none() {
+            self.add(Update, 0)?;
+        }
         let state = &self.host.state;
         for v in &mut self.views {
             let d = self.screens[v.display];
@@ -954,6 +964,7 @@ impl Session {
                 continue;
             }
             match effect {
+                Effect::InstallUpdate => self.updates.request(s),
                 Effect::DesktopChanged => {
                     for view in &mut self.views {
                         if matches!(view.role, Desktop | Client(Settings)) {
@@ -1065,6 +1076,13 @@ impl Session {
             return Ok(());
         }
         self.poll = Instant::now();
+        if !TESTING.get() {
+            self.updates.tick(&mut self.host.state, self.host.hwnd);
+            if self.updates.installed.is_some() {
+                self.host.done = true;
+                return Ok(());
+            }
+        }
         if let Some(guard) = &mut self.guard
             && !guard.alive()
         {
@@ -1282,6 +1300,20 @@ pub fn run(test: Option<PathBuf>, folder: Option<PathBuf>) -> TestResult {
         if !shell.host.done {
             shell.wait();
         }
+    }
+    if let Some(update) = shell.updates.installed.take() {
+        let mut guard = shell.guard.take();
+        drop(shell);
+        // The old guard must release the global recovery shortcut first.
+        if let Some(g) = guard.as_mut() {
+            for _ in 0..100 {
+                if !g.alive() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+        }
+        update.restart()?;
     }
     Ok(())
 }

@@ -250,6 +250,29 @@ pub(super) fn run(shell: &mut Session, dir: &Path) -> TestResult {
         )?;
     }
     report += "PASS per-monitor fullscreen hides both bars, maximized windows restore both\n";
+    ensure(shell.which(Update, 0).is_none(), "update without a release")?;
+    shell.updates.diagnostic_offer();
+    shell.sync()?;
+    shell.render()?;
+    let update = shell.test_view(Update, 0)?;
+    let badge = &shell.views[update];
+    ensure(
+        shell.views.iter().filter(|v| v.role == Update).count() == 1,
+        "duplicate update",
+    )?;
+    ensure(
+        badge.visible && badge.hits().iter().any(|h| h.act == Act::InstallUpdate),
+        "missing update button",
+    )?;
+    badge.canvas.save(&dir.join("update.png"))?;
+    shell.click(update, Act::InstallUpdate)?;
+    shell.fullscreen[0] = true;
+    shell.sync()?;
+    ensure(shell.which(Update, 0).is_none(), "update over fullscreen")?;
+    shell.fullscreen.clear();
+    shell.updates = Default::default();
+    shell.sync()?;
+    report += "PASS update offer on primary display only, hidden in fullscreen, no network during diagnostics\n";
     for (cmd, panel) in [
         (START, Panel::Launchpad),
         (START, Panel::Closed),
