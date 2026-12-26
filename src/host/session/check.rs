@@ -55,21 +55,10 @@ impl Session {
         let v = &mut self.views[idx];
         let d = self.screens[v.display];
         let c = Canvas::new(None, width(v.rc) as u32, height(v.rc) as u32)?;
-        let mut art = self
+        let art = self
             .host
             .art
             .for_window(&c, true, v.role == Client(Settings))?;
-        if v.role == Client(Settings) && self.host.state.settings.page == Page::Dock {
-            for key in self
-                .host
-                .art
-                .extra_src
-                .keys()
-                .filter(|key| !key.starts_with("file:"))
-            {
-                art.sync_texture(&c, &self.host.art, key)?;
-            }
-        }
         let s = &mut self.host.state;
         v.context(s, d);
         c.begin(s.scale);
@@ -94,15 +83,19 @@ pub(super) fn run(shell: &mut Session, dir: &Path) -> TestResult {
         shell.pump()?;
         std::thread::sleep(Duration::from_millis(15));
     }
-    shell.dimmer.sync(&shell.screens, 0.5, true)?;
-    ensure(
-        shell.dimmer.verify(shell.screens.len()),
-        "brightness coverage",
-    )?;
-    shell.dimmer.sync(&shell.screens, 1., true)?;
-    ensure(shell.dimmer.verify(0), "brightness cleanup")?;
+    if std::env::args_os().any(|s| s == "--fx-test") {
+        return window_effects(shell, dir);
+    }
+    if std::env::args_os().any(|s| s == "--perf-test") {
+        return benchmark(shell, dir);
+    }
+    if std::env::args_os().any(|s| s == "--brightness-test") {
+        let readings = brightness::probe(&mut shell.host.state);
+        std::fs::write(dir.join("brightness.txt"), &readings)?;
+        ensure(!readings.is_empty(), "missing display readings")?;
+    }
     let mut report = format!(
-        "Luma Shell v{}\nDetected {} displays\nPASS click-through brightness per display and removal at 100%\n",
+        "Luma Shell v{}\nDetected {} displays\n",
         env!("CARGO_PKG_VERSION"),
         shell.screens.len()
     );
@@ -330,6 +323,7 @@ pub(super) fn run(shell: &mut Session, dir: &Path) -> TestResult {
         (Page::System, "system"),
         (Page::Section(0), "category"),
         (Page::Input, "input"),
+        (Page::Display, "display"),
         (Page::Plugins, "plugins"),
         (Page::Shell, "shell"),
     ] {
@@ -659,4 +653,198 @@ fn media_test(shell: &mut Session, dir: &Path, fixtures: &Path) -> TestResult<St
         "missing file clobbered wallpaper",
     )?;
     Ok(report)
+}
+
+// Repeatable measurements with hidden windows and a throwaway profile.
+fn benchmark(shell: &mut Session, dir: &Path) -> TestResult {
+    use windows::Win32::System::{ProcessStatus::*, Threading::*};
+    fn sample() -> (u64, usize, usize) {
+        unsafe {
+            let mut mem = PROCESS_MEMORY_COUNTERS_EX::default();
+            let h = GetCurrentProcess();
+            let _ = K32GetProcessMemoryInfo(
+                h,
+                std::ptr::addr_of_mut!(mem).cast(),
+                size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
+            );
+            let (mut k, mut u) = (FILETIME::default(), FILETIME::default());
+            let _ = GetProcessTimes(
+                h,
+                &mut FILETIME::default(),
+                &mut FILETIME::default(),
+                &mut k,
+                &mut u,
+            );
+            let time = |f: FILETIME| ((f.dwHighDateTime as u64) << 32) + f.dwLowDateTime as u64;
+            (time(k) + time(u), mem.PrivateUsage, mem.WorkingSetSize)
+        }
+    }
+    let mut report = format!(
+        "{} displays, {} icons\n",
+        shell.screens.len(),
+        shell.host.state.desktop.entries.len()
+    );
+    for stage in [
+        "Desktop",
+        "Finder + Settings",
+        "Launchpad",
+        "Desktop after closing",
+    ] {
+        match stage {
+            "Finder + Settings" => {
+                shell.test_command(FINDER)?;
+                shell.test_command(SETTINGS)?;
+            }
+            "Launchpad" => shell.test_command(START)?,
+            "Desktop after closing" => {
+                shell.test_command(START)?;
+                for app in [Finder, Settings] {
+                    shell.host.state.dispatch(Act::Close(app), Rect::default());
+                }
+            }
+            _ => (),
+        }
+        let warm = Instant::now();
+        while warm.elapsed().as_millis() < 1250 {
+            shell.pump()?;
+            std::thread::sleep(Duration::from_millis(18));
+        }
+        let start = Instant::now();
+        let before = sample().0;
+        let paints = shell.redraws;
+        while start.elapsed().as_millis() < 4000 {
+            shell.pump()?;
+            shell.wait();
+        }
+        let (cpu, private, ws) = sample();
+        report += &format!(
+            "{stage}: private={:.1}MiB ws={:.1}MiB cpu={:.1}ms elapsed={:.2}s paints={}\n",
+            private as f64 / 1048576.,
+            ws as f64 / 1048576.,
+            (cpu - before) as f64 / 10000.,
+            start.elapsed().as_secs_f32(),
+            shell.redraws - paints
+        );
+        std::fs::write(dir.join("perf.txt"), &report)?;
+    }
+    Ok(())
+}
+
+fn window_effects(shell: &mut Session, dir: &Path) -> TestResult {
+    use motion::Kind::*;
+    let s = &mut shell.host.state;
+    s.pref.plugins = [true; PLUGIN_COUNT];
+    s.pref.motion = true;
+    s.pref.use_animations = true;
+    s.init_plugins();
+    ensure(
+        (0..PLUGIN_COUNT).all(|i| s.plugins.active(i)),
+        "missing pinned plugin",
+    )?;
+    let mut report = String::new();
+    let mut check = |session: &mut Session, wanted: motion::Kind| -> TestResult {
+        let mut frames = 0;
+        let start = Instant::now();
+        while let Some(fx) = session.motion.as_mut() {
+            ensure(fx.kind() == wanted, "unexpected effect")?;
+            frames += 1;
+            if frames == 3 {
+                fx.save_frame(&dir.join(format!("{wanted:?}.png")))?;
+            }
+            ensure(
+                start.elapsed().as_secs_f32() < 2.0,
+                "animation never stopped",
+            )?;
+            std::thread::sleep(Duration::from_millis(16));
+            session.pump()?;
+        }
+        report += &format!(
+            "{wanted:?} {frames} frames, {} ms\n",
+            start.elapsed().as_millis()
+        );
+        std::fs::write(dir.join("fx.txt"), &report)?;
+        if frames < 2 {
+            return Err(format!("missing frames for {wanted:?}").into());
+        }
+        session.pump()?;
+        Ok(())
+    };
+    shell.test_command(SETTINGS)?;
+    check(shell, Open)?;
+    let idx = shell.test_view(Client(Settings), shell.target)?;
+    shell
+        .host
+        .state
+        .dispatch(Act::Page(Page::Plugins), Rect::default());
+    shell.views[idx].render = true;
+    shell.pump()?;
+    shell.save_view(idx, &dir.join("plugins.png"))?;
+    let hwnd = shell.views[idx].hwnd;
+    let initial = shell.views[idx].rc;
+    let from = POINT {
+        x: initial.left + 214,
+        y: initial.top + 30,
+    };
+    let mut drag = Drag {
+        app: Settings,
+        hwnd,
+        from,
+        initial,
+        edges: 0,
+        dragged: false,
+    };
+    let to = POINT {
+        x: from.x + 120,
+        y: from.y + 64,
+    };
+    shell.move_client(idx, &mut drag, to, false)?;
+    shell.drag = Some(drag);
+    shell.pump()?;
+    std::thread::sleep(Duration::from_millis(16));
+    shell.move_client(idx, &mut drag, to, true)?;
+    shell.drag = None;
+    shell.pump()?;
+    check(shell, Jelly)?;
+    ensure(
+        shell.views[idx].rc.left != initial.left,
+        "motion changed drag result",
+    )?;
+    shell
+        .host
+        .state
+        .dispatch(Act::Fold(Settings), Rect::default());
+    shell.pump()?;
+    check(shell, Fold)?;
+    ensure(shell.views[idx].minimized, "not minimized")?;
+    shell.test_command(SETTINGS)?;
+    check(shell, Restore)?;
+    ensure(!shell.views[idx].minimized, "not restored")?;
+    shell
+        .host
+        .state
+        .dispatch(Act::Close(Settings), Rect::default());
+    shell.pump()?;
+    check(shell, Close)?;
+    ensure(
+        !shell.views.iter().any(|v| v.hwnd == hwnd),
+        "closed window retained",
+    )?;
+    shell.test_command(FINDER)?;
+    ensure(shell.motion.is_some(), "cancellation precondition")?;
+    shell.host.state.pref.motion = false;
+    shell.pump()?;
+    ensure(shell.motion.is_none(), "effects survived disable")?;
+    let i = shell.test_view(Client(Finder), shell.target)?;
+    shell
+        .host
+        .state
+        .dispatch(Act::Fold(Finder), Rect::default());
+    shell.pump()?;
+    ensure(
+        shell.motion.is_none() && shell.views[i].minimized,
+        "disabled effect started",
+    )?;
+    report += "No live motion after cancellation or disable.\n";
+    std::fs::write(dir.join("fx.txt"), report)?;
+    Ok(())
 }

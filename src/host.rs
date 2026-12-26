@@ -69,8 +69,12 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
             WM_CLOSE => push(Event::Close),
             WM_HOTKEY => push(Event::Hotkey(w.0)),
             WM_PAINT => {
-                let _ = ValidateRect(Some(hwnd), None);
-                push(Event::Paint);
+                let mut ps = PAINTSTRUCT::default();
+                let _ = BeginPaint(hwnd, &mut ps);
+                let _ = EndPaint(hwnd, &ps);
+                if ps.rcPaint.right > ps.rcPaint.left && ps.rcPaint.bottom > ps.rcPaint.top {
+                    push(Event::Paint);
+                }
             }
             WM_ERASEBKGND => return LRESULT(1),
             WM_SIZE | WM_EXITSIZEMOVE => push(Event::Resize),
@@ -312,6 +316,9 @@ struct Host {
     last_status: Instant,
     last_tick: Instant,
     last_blink: bool,
+    pending_files: bool,
+    pending_icons: bool,
+    last_icons: Instant,
     last_frame: Instant,
     frames: usize,
     size: (u32, u32),
@@ -319,7 +326,7 @@ struct Host {
     started: Instant,
 }
 impl Host {
-    fn init(hwnd: HWND, pref: Prefs, file: PathBuf) -> Result<Self> {
+    fn init(hwnd: HWND, pref: Prefs, file: PathBuf, shell: bool) -> Result<Self> {
         let start = Instant::now();
         let size = dimensions(hwnd);
         let workers = Workers::new();
@@ -335,8 +342,13 @@ impl Host {
             s.read(Apps, path, false);
         }
         s.tasks = platform::tasks();
-        let canvas = Canvas::new(Some(hwnd), size.0, size.1)?;
-        let art = Art::new(&canvas, s.pref.wall, &s.pref.picture)?;
+        // The controller owns source pixels and never presents an image.
+        let canvas = if shell {
+            Canvas::new(None, 1, 1)?
+        } else {
+            Canvas::new(Some(hwnd), size.0, size.1)?
+        };
+        let art = Art::create(&canvas, s.pref.wall, &s.pref.picture, shell)?;
         if art.wall_id != s.pref.wall {
             s.pref.wall = art.wall_id;
         }
@@ -358,6 +370,9 @@ impl Host {
             last_status: start,
             last_tick: start,
             last_blink: false,
+            pending_files: false,
+            pending_icons: false,
+            last_icons: start,
             last_frame: start,
             frames: 0,
             size,
@@ -524,15 +539,30 @@ impl Host {
                     self.render = true;
                 }
                 Reply::Icon(key, px) => {
-                    if let Some(px) = px
-                        && let Ok(im) = px.upload(&self.canvas)
-                    {
-                        if self.art.extra.len() > s.programs.len() + s.desktop.entries.len() + 450 {
-                            self.art.extra.retain(|key, _| !key.starts_with("file:"));
+                    if let Some(px) = px {
+                        if self
+                            .art
+                            .extra_src
+                            .borrow()
+                            .len()
+                            .max(self.art.extra.get_mut().len())
+                            > s.programs.len() + s.desktop.entries.len() + 450
+                        {
+                            self.art
+                                .extra
+                                .get_mut()
+                                .retain(|key, _| !key.starts_with("file:"));
                             self.art
                                 .extra_src
+                                .borrow_mut()
                                 .retain(|key, _| !key.starts_with("file:"));
                             s.requests.retain(|key| !key.starts_with("file:"));
+                        }
+                        if s.shell {
+                            self.pending_files |= key.starts_with("file:");
+                            self.pending_icons |= !key.starts_with("file:");
+                            self.art.extra_src.borrow_mut().insert(key, px);
+                            continue;
                         }
                         self.render |= s.panel.search()
                             || s.panel == Panel::Mission
@@ -544,10 +574,12 @@ impl Host {
                                 .dock
                                 .iter()
                                 .any(|pin| matches!(pin,Pin::Windows(k) if k==&key));
-                        if s.shell || !key.starts_with("file:") {
-                            self.art.extra_src.insert(key.clone(), px);
+                        if let Ok(im) = px.upload(&self.canvas) {
+                            if !key.starts_with("file:") {
+                                self.art.extra_src.borrow_mut().insert(key.clone(), px);
+                            }
+                            self.art.extra.get_mut().insert(key, im);
                         }
-                        self.art.extra.insert(key, im);
                     }
                 }
                 Reply::Entries(app, ticket, entries) => {
@@ -559,11 +591,12 @@ impl Host {
                         && path == f.path
                     {
                         if s.shell {
-                            self.art.photo_src = px.clone().map(|v| (f.id(), v));
+                            self.art.photo_src = px.map(|v| (f.id(), v));
+                        } else {
+                            self.art.photo = px
+                                .and_then(|p| p.upload(&self.canvas).ok())
+                                .map(|img| (f.id(), img));
                         }
-                        self.art.photo = px
-                            .and_then(|p| p.upload(&self.canvas).ok())
-                            .map(|img| (f.id(), img));
                         s.work.quick_ready = true;
                         self.render = true;
                     }
@@ -840,6 +873,7 @@ impl Host {
         self.replies();
         self.effects()?;
         self.tick();
+        self.render |= self.state.brightness_update();
         if !TESTING.get() && self.hotkeys.set(self.state.pref.hotkeys).is_err() {
             self.state.pref.hotkeys = false;
             self.state.mark();
@@ -960,7 +994,7 @@ pub fn run(
     let Some(hwnd) = create(full, test)? else {
         return Ok(());
     };
-    let mut host = Host::init(hwnd, pref, file)?;
+    let mut host = Host::init(hwnd, pref, file, false)?;
     host.state.full = full;
     if recovered {
         host.state.notify(
@@ -1174,7 +1208,7 @@ fn diagnose(h: &mut Host, dir: &Path) -> TestResult {
         log,
         "AppsFolder items {} ; native textures {}",
         h.state.programs.len(),
-        h.art.extra.len()
+        h.art.extra.borrow().len()
     )?;
     let valid = h
         .state

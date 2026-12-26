@@ -220,21 +220,20 @@ pub enum Slide {
     Size,
     Zoom,
     Glass,
-    Dim,
+    Brightness(Option<usize>),
     Volume,
     Scale,
 }
 impl Slide {
     /// The preview and the final value always use the same quantization.
-    pub fn value(self, position: f32, center: bool) -> f32 {
+    pub fn value(self, position: f32) -> f32 {
         let x = position.clamp(0., 1.);
         match self {
             Self::Input(k) => k.at(x) as f32,
             Self::Scale => (16. + 14. * x).round() / 20.,
             Self::Size => (28. + 50. * x).round(),
             Self::Zoom => 1.1 + x,
-            Self::Dim if center => x.max(0.35),
-            Self::Dim => 0.35 + 0.65 * x,
+            Self::Brightness(_) => (x * 100.).round() / 100.,
             Self::Glass | Self::Volume => x,
         }
     }
@@ -294,6 +293,8 @@ pub enum Act {
     Plugin(usize),
     TrayItem(u64),
     Speed(u8),
+    JellyStrength(u8),
+    ClickLevel(u8),
     InstallUpdate,
     Fit(u8),
     FrameRate(u32),
@@ -539,6 +540,7 @@ pub enum Effect {
 }
 pub struct State {
     pub plugins: crate::host::session::plugins::Plugins,
+    pub brightness: crate::host::session::brightness::Brightness,
     pub pref: Prefs,
     pub screen: Rect,
     pub dpi: f32,
@@ -649,6 +651,7 @@ impl State {
             on_desktop: true,
             layout: Default::default(),
             plugins: Default::default(),
+            brightness: Default::default(),
             nav: None,
             panel: Panel::Closed,
             anchor: Rect::default(),

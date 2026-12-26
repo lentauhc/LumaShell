@@ -30,6 +30,21 @@ impl Pixels {
         }
         Self { w, h, bgra }
     }
+    fn preview(&self) -> Self {
+        // Settings shows the wallpaper inside small cards. Never duplicate
+        // the desktop's full 4K texture in that window or its animation.
+        let ratio = (840. / self.w.max(self.h) as f32).min(1.);
+        let w = ((self.w as f32 * ratio).round() as u32).max(1);
+        let h = ((self.h as f32 * ratio).round() as u32).max(1);
+        let original =
+            image::ImageBuffer::<image::Rgba<u8>, &[u8]>::from_raw(self.w, self.h, &self.bgra)
+                .unwrap();
+        Self {
+            w,
+            h,
+            bgra: image::imageops::thumbnail(&original, w, h).into_raw(),
+        }
+    }
     pub fn blur(&self) -> Self {
         // Blur a reduced texture only when the wallpaper changes.
         use image::imageops::{blur, thumbnail};
@@ -245,33 +260,38 @@ struct Small {
     icons: Vec<Pixels>,
     logo: Pixels,
     silk: Pixels,
-    original_frost: Pixels,
+    original_frost: std::rc::Rc<Pixels>,
     original: std::rc::Rc<Pixels>,
     thumbs: Vec<Pixels>,
 }
 pub struct Art {
     source: std::rc::Rc<Pixels>,
+    preview: std::rc::Rc<std::cell::OnceCell<Pixels>>,
     pub photo_src: Option<(String, Pixels)>,
     small: std::rc::Rc<Small>,
-    pub extra_src: HashMap<String, Pixels>,
-    pub frost_src: Pixels,
+    pub extra_src: std::rc::Rc<std::cell::RefCell<HashMap<String, Pixels>>>,
+    frost_src: std::rc::Rc<Pixels>,
+    source_only: bool,
     pub silk: Bitmap,
     pub wall: Bitmap,
     pub frost: Bitmap,
     pub samples: Vec<Bitmap>,
     pub logo: Bitmap,
-    pub icons: Vec<Bitmap>,
-    pub extra: HashMap<String, Bitmap>,
+    icons: [std::cell::OnceCell<Bitmap>; 23],
+    pub extra: std::cell::RefCell<HashMap<String, Bitmap>>,
     pub photo: Option<(String, Bitmap)>,
     pub wall_id: usize,
 }
 impl Art {
     pub fn new(c: &Canvas, wall_id: usize, custom: &str) -> Result<Self> {
+        Self::create(c, wall_id, custom, false)
+    }
+    pub fn create(c: &Canvas, wall_id: usize, custom: &str, source_only: bool) -> Result<Self> {
         let atlas = image::load_from_memory(include_bytes!("../assets/reference.png"))
             .expect("bundled atlas")
             .to_rgb8();
         let pixels = wallpaper(&atlas);
-        let frost_src = pixels.blur();
+        let frost_src = std::rc::Rc::new(pixels.blur());
         let small = std::rc::Rc::new(Small {
             original_frost: frost_src.clone(),
             original: std::rc::Rc::new(pixels),
@@ -281,31 +301,35 @@ impl Art {
             silk: silk_palette(&atlas),
         });
         let silk = small.silk.upload(c)?;
-        let icons = small
-            .icons
-            .iter()
-            .map(|v| v.upload(c))
-            .collect::<Result<_>>()?;
+        let icons = Default::default();
         let logo = small.logo.upload(c)?;
-        let wall = small.original.upload(c)?;
+        let wall = if source_only {
+            logo.clone()
+        } else {
+            small.original.upload(c)?
+        };
         let frost = frost_src.upload(c)?;
         let mut samples = vec![wall.clone()];
-        for thumb in &small.thumbs {
-            samples.push(thumb.upload(c)?);
+        if !source_only {
+            for thumb in &small.thumbs {
+                samples.push(thumb.upload(c)?);
+            }
         }
         let mut this = Self {
             source: small.original.clone(),
+            preview: Default::default(),
+            source_only,
             photo_src: None,
             silk,
             small,
-            extra_src: HashMap::new(),
+            extra_src: Default::default(),
             frost_src,
             wall,
             frost,
             samples,
             logo,
             icons,
-            extra: HashMap::new(),
+            extra: Default::default(),
             photo: None,
             wall_id: 0,
         };
@@ -314,35 +338,45 @@ impl Art {
         }
         Ok(this)
     }
+    /// Each render target needs its own bitmap, but only for icons it actually draws.
+    pub fn icon(&self, c: &Canvas, index: usize) -> Option<&Bitmap> {
+        let slot = self.icons.get(index)?;
+        if slot.get().is_none() {
+            let _ = slot.set(self.small.icons[index].upload(c).ok()?);
+        }
+        slot.get()
+    }
     pub fn strip(&self, c: &Canvas) -> Result<Self> {
-        let icons = self
-            .small
-            .icons
-            .iter()
-            .map(|v| v.upload(c))
-            .collect::<Result<_>>()?;
+        let icons = Default::default();
         let logo = self.small.logo.upload(c)?;
         let frost = self.frost_src.upload(c)?;
         Ok(Self {
             silk: self.small.silk.upload(c)?,
             source: self.source.clone(),
+            preview: self.preview.clone(),
+            source_only: false,
             photo_src: None,
             small: self.small.clone(),
-            extra_src: HashMap::new(),
+            extra_src: self.extra_src.clone(),
             frost_src: self.frost_src.clone(),
             wall: frost.clone(),
             frost,
             icons,
             logo,
             samples: Vec::new(),
-            extra: HashMap::new(),
+            extra: Default::default(),
             photo: None,
             wall_id: self.wall_id,
         })
     }
     pub fn for_window(&self, c: &Canvas, full: bool, settings: bool) -> Result<Self> {
         let mut out = self.strip(c)?;
-        if full {
+        if settings {
+            out.wall = self
+                .preview
+                .get_or_init(|| self.source.preview())
+                .upload(c)?;
+        } else if full {
             out.wall = self.source.upload(c)?;
         }
         if settings {
@@ -360,21 +394,28 @@ impl Art {
     pub fn outdated(&self, host: &Art) -> bool {
         !std::rc::Rc::ptr_eq(&self.source, &host.source)
     }
-    pub fn sync_texture(&mut self, c: &Canvas, host: &Art, key: &str) -> Result<()> {
-        if !self.extra.contains_key(key)
-            && let Some(px) = host.extra_src.get(key)
-        {
-            self.extra.insert(key.to_owned(), px.upload(c)?);
+    // Bitmaps belong to a render target. Share the decoded source across displays,
+    // then upload on first use on this specific target, including offscreen frames.
+    pub fn texture(&self, c: &Canvas, key: &str) -> Option<Bitmap> {
+        if let Some(img) = self.extra.borrow().get(key) {
+            return Some(img.clone());
         }
-        Ok(())
+        let img = self.extra_src.borrow().get(key)?.upload(c).ok()?;
+        self.extra.borrow_mut().insert(key.to_owned(), img.clone());
+        Some(img)
     }
     pub fn poster(&mut self, c: &Canvas, pixels: Pixels) -> Result<()> {
-        let wall = pixels.upload(c)?;
-        let frost_src = pixels.blur();
+        let wall = if self.source_only {
+            self.logo.clone()
+        } else {
+            pixels.upload(c)?
+        };
+        let frost_src = std::rc::Rc::new(pixels.blur());
         let frost = frost_src.upload(c)?;
         self.frost_src = frost_src;
         self.frost = frost;
         self.wall = wall;
+        self.preview = Default::default();
         self.source = std::rc::Rc::new(pixels);
         self.wall_id = 5;
         Ok(())
@@ -397,6 +438,7 @@ impl Art {
             self.frost_src = self.small.original_frost.clone();
             self.frost = frost;
             self.wall = self.samples[0].clone();
+            self.preview = Default::default();
             self.source = self.small.original.clone();
             self.wall_id = 0;
             return Ok(());
@@ -405,12 +447,17 @@ impl Art {
             1..=4 => landscape(id, 1920, 1200),
             _ => load_photo(Path::new(path), 3840)?,
         };
-        let wall = pixels.upload(c)?;
-        let frost_src = pixels.blur();
+        let wall = if self.source_only {
+            self.logo.clone()
+        } else {
+            pixels.upload(c)?
+        };
+        let frost_src = std::rc::Rc::new(pixels.blur());
         let frost = frost_src.upload(c)?;
         self.frost_src = frost_src;
         self.frost = frost;
         self.wall = wall;
+        self.preview = Default::default();
         self.source = std::rc::Rc::new(pixels);
         self.wall_id = id;
         Ok(())

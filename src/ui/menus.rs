@@ -808,7 +808,7 @@ impl Ui<'_> {
                 card(z);
                 let value = s
                     .slider_preview(slide, None)
-                    .map(|x| slide.value(x, s.panel == Panel::Center))
+                    .map(|x| slide.value(x))
                     .unwrap_or(value);
                 let head = z.sub(15., 4., z.w - 31., 26.);
                 c.strong(name, head, 13.7, p.ink);
@@ -912,15 +912,40 @@ impl Ui<'_> {
                     c.ctr(label, z.row(42., 23.), 12., p.ink);
                     self.region(z, act);
                 }
-                meter(
-                    b.sub(13., 184., 330., 73.),
-                    t("Яркость экрана", "Screen Brightness"),
-                    "\u{e706}",
-                    s.pref.dim,
-                    Slide::Dim,
-                    Act::Page(Page::Display),
-                    Page::Display,
-                );
+                let light = b.sub(13., 184., 330., 73.);
+                if let Some(value) = s.brightness.average() {
+                    meter(
+                        light,
+                        t("Яркость экрана", "Display Brightness"),
+                        "\u{e706}",
+                        value,
+                        Slide::Brightness(None),
+                        Act::Page(Page::Display),
+                        Page::Display,
+                    );
+                } else {
+                    card(light);
+                    c.strong(
+                        t("Яркость экрана", "Display Brightness"),
+                        light.sub(15., 5., 300., 26.),
+                        13.7,
+                        p.ink,
+                    );
+                    c.txt(
+                        if s.brightness.loading() {
+                            t("Проверка мониторов…", "Checking displays…")
+                        } else {
+                            t(
+                                "Недоступно · Настройки дисплеев",
+                                "Unavailable · Display settings",
+                            )
+                        },
+                        light.sub(15., 32., 300., 28.),
+                        13.,
+                        p.sub,
+                    );
+                    self.region(light, Act::Page(Page::Display));
+                }
                 meter(
                     b.sub(13., 267., 330., 73.),
                     t("Звук", "Sound"),

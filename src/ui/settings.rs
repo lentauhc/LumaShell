@@ -284,7 +284,7 @@ impl Rows<'_, '_> {
         u.c.txt(name, z.sub(16., 0., z.w * 0.40 - 20., z.h), 14., u.p.ink);
         let preview = u.s.slider_preview(sl, Some(Settings));
         let caption = preview.map(|x| {
-            let v = sl.value(x, false);
+            let v = sl.value(x);
             match sl {
                 Slide::Input(crate::settings_db::InputSetting::Delay) => {
                     format!("{:.0}", (v + 1.) * 250.)
@@ -693,31 +693,159 @@ impl Rows<'_, '_> {
         let pct = |n: f32| format!("{:.0}%", n * 100.);
         match pg {
             Page::Plugins => {
-                self.note(t("Плагины скачиваются по отдельности с GitHub. После загрузки нажмите «Применить».","Plugins download separately from GitHub. Select Apply after downloading."));
-                for (i, name) in ["Tray", "Animations"].iter().enumerate() {
+                self.note(t("Скачайте нужные плагины с GitHub и нажмите «Применить». Их можно отключить в любой момент.","Download plugins individually from GitHub, then select Apply. Disable them here at any time."));
+                let catalog = [
+                    (
+                        "Tray",
+                        "\u{e91c}",
+                        0x347ef0,
+                        t(
+                            "Трей Windows в меню «•••» верхней панели.",
+                            "Windows tray in the ••• menu on the menu bar.",
+                        ),
+                    ),
+                    (
+                        "Animations",
+                        "\u{e7c1}",
+                        0xab55de,
+                        t(
+                            "Листайте Launchpad мышью. Значки растут при наведении.",
+                            "Swipe through Launchpad and zoom desktop icons on hover.",
+                        ),
+                    ),
+                    (
+                        t("Анимации окон", "Window Motion"),
+                        "\u{e8a7}",
+                        0x168fdd,
+                        t(
+                            "Окна Luma плавно открываются, сворачиваются и закрываются.",
+                            "Smoothly open, minimise and close Luma windows.",
+                        ),
+                    ),
+                    (
+                        t("Желейные окна", "Jelly Windows"),
+                        "\u{e7c9}",
+                        0x14ad88,
+                        t(
+                            "При перетаскивании окна Luma пружинят вслед за мышью.",
+                            "Luma windows flex and spring back as you drag them.",
+                        ),
+                    ),
+                    (
+                        t("Звуки кнопок", "Button Sounds"),
+                        "\u{e767}",
+                        0xf57936,
+                        t(
+                            "Мягкие щелчки кнопок и переключателей Luma.",
+                            "Subtle feedback for Luma buttons and switches.",
+                        ),
+                    ),
+                ];
+                for (i, (name, glyph, tint, desc)) in catalog.into_iter().enumerate() {
                     let busy = s.plugins.busy(i);
+                    let enabled = s.plugins.active(i);
                     let label = if busy {
                         t("Загрузка…", "Downloading…")
-                    } else if s.plugins.active(i) {
+                    } else if enabled {
                         t("Отключить", "Disable")
                     } else if s.plugins.installed(i) {
                         t("Применить", "Apply")
                     } else {
                         t("Скачать", "Download")
                     };
-                    let b = self.group(1);
-                    self.action(
-                        b,
-                        0,
-                        name,
-                        label,
-                        if busy { Act::None } else { Act::Plugin(i) },
-                    );
-                    if i == 0 {
-                        self.note(t("Значок «•••» в верхней панели открывает область уведомлений Windows. Выберите скрытые значки для доступа к меню приложений.","Use ••• in the menu bar for the Windows tray. Select hidden icons to use app menus."));
-                    } else {
-                        self.note(t("Проведите мышью влево или вправо с зажатой левой кнопкой, чтобы сменить страницу Launchpad.","Hold the left mouse button and swipe horizontally in Launchpad."));
+                    let bw = (c.width(label, 13., Normal) + 28.).max(89.);
+                    let width = (self.w - bw - 92.).max(90.);
+                    let body = c.run(desc, 12.5, Normal, width, true);
+                    let b = self.take((body.height + 43.).max(69.), 9.);
+                    u.card(b);
+                    let ic = b.sub(14., (b.h - 35.) / 2., 35., 35.);
+                    c.gradient(ic, 9., rgb(tint).mix(WHITE, 0.23), rgb(tint));
+                    match i {
+                        0 => {
+                            c.rim(ic.inset(7.5), 5., WHITE, 1.65);
+                            for offset in [-4.6, 0., 4.6] {
+                                c.dot(ic.cx() + offset, ic.cy(), 1.35, WHITE);
+                            }
+                        }
+                        1 => {
+                            for x in [-4.5, 4.5] {
+                                let mid = ic.cx() + x;
+                                c.line(
+                                    pt(mid - 3., ic.cy() - 7.),
+                                    pt(mid + 3., ic.cy()),
+                                    WHITE,
+                                    2.2,
+                                );
+                                c.line(
+                                    pt(mid + 3., ic.cy()),
+                                    pt(mid - 3., ic.cy() + 7.),
+                                    WHITE,
+                                    2.2,
+                                );
+                            }
+                        }
+                        3 => {
+                            for j in 0..3 {
+                                let offset = (j as f32 - 1.) * 5.;
+                                let wave = |x: f32| {
+                                    pt(ic.cx() + x, ic.cy() + offset + 2. * (x * 0.28).sin())
+                                };
+                                for n in -10..10 {
+                                    c.line(wave(n as f32), wave((n + 1) as f32), WHITE, 1.9);
+                                }
+                            }
+                        }
+                        _ => c.sym(glyph, ic, 19., WHITE),
                     }
+                    c.strong(name, b.sub(62., 10., width, 19.), 14.5, p.ink);
+                    c.place(&body, pt(b.x + 62., b.y + 32.), p.sub);
+                    let button = b.sub(b.w - bw - 14., (b.h - 27.) / 2., bw, 27.);
+                    let act = Act::Plugin(i);
+                    let over = !busy && u.over(button, act);
+                    c.round(
+                        button,
+                        13.5,
+                        if enabled {
+                            p.sub.a(if over { 0.24 } else { 0.13 })
+                        } else {
+                            p.tint.a(if over { 0.26 } else { 0.13 })
+                        },
+                    );
+                    c.ctr(
+                        label,
+                        button,
+                        13.,
+                        if enabled || busy { p.ink } else { p.tint },
+                    );
+                    if !busy {
+                        u.region(button, act);
+                    }
+                }
+                if s.plugins.active(4) {
+                    self.section(t("Громкость щелчков", "Click volume"));
+                    let b = self.take(33., 12.);
+                    u.segment(
+                        b,
+                        &[
+                            (t("Тихо", "Soft"), Act::ClickLevel(0)),
+                            (t("Обычно", "Normal"), Act::ClickLevel(1)),
+                            (t("Громко", "Loud"), Act::ClickLevel(2)),
+                        ],
+                        f.click_level as usize,
+                    );
+                }
+                if s.plugins.active(3) {
+                    self.section(t("Упругость окон", "Window elasticity"));
+                    let b = self.take(33., 12.);
+                    u.segment(
+                        b,
+                        &[
+                            (t("Слабо", "Subtle"), Act::JellyStrength(0)),
+                            (t("Умеренно", "Medium"), Act::JellyStrength(1)),
+                            (t("Сильно", "Strong"), Act::JellyStrength(2)),
+                        ],
+                        f.jelly_strength as usize,
+                    );
                 }
                 if s.plugins.active(1) {
                     self.toggles(&[
@@ -737,7 +865,9 @@ impl Rows<'_, '_> {
                             f.fx[2],
                         ),
                     ]);
-                    self.section(t("Скорость", "Speed"));
+                }
+                if s.plugins.active(1) || s.plugins.active(2) {
+                    self.section(t("Скорость анимаций", "Animation speed"));
                     let b = self.take(33., 12.);
                     u.segment(
                         b,
@@ -748,12 +878,21 @@ impl Rows<'_, '_> {
                         ],
                         f.speed as usize,
                     );
-                    if !f.motion {
-                        self.note(t(
-                            "Включите анимации интерфейса, чтобы увидеть эффекты.",
-                            "Enable interface motion to see effects.",
+                }
+                if (1..=3).any(|i| s.plugins.active(i)) {
+                    let mut switches = vec![(
+                        t("Анимации интерфейса", "Interface motion"),
+                        Toggle::Motion,
+                        f.motion,
+                    )];
+                    if s.plugins.active(2) {
+                        switches.push((
+                            t("Переходы окон", "Window transitions"),
+                            Toggle::Animate,
+                            f.use_animations,
                         ));
                     }
+                    self.toggles(&switches);
                 }
             }
             Page::Shell => self.shell(),
@@ -985,7 +1124,7 @@ impl Rows<'_, '_> {
                 if s.shell {
                     self.displays();
                 }
-                let b = self.group(2);
+                let b = self.group(1);
                 self.range(
                     b,
                     0,
@@ -994,14 +1133,59 @@ impl Rows<'_, '_> {
                     (f.scale - 0.8) / 0.7,
                     &pct(f.scale),
                 );
-                self.range(
-                    b,
-                    1,
-                    t("Яркость всего экрана", "Screen brightness"),
-                    Slide::Dim,
-                    (f.dim - 0.35) / 0.65,
-                    &pct(f.dim),
-                );
+                self.section(t("Яркость мониторов", "Display brightness"));
+                let lights = &s.brightness;
+                let rows = &lights.monitors;
+                if rows.is_empty() {
+                    self.note(if lights.loading() {
+                        t("Проверка мониторов…", "Checking displays…")
+                    } else {
+                        t(
+                            "Управление яркостью недоступно.",
+                            "Brightness control unavailable.",
+                        )
+                    });
+                } else {
+                    let all = rows.iter().filter(|v| v.value.is_some()).count() > 1;
+                    let b = self.group(rows.len() + usize::from(all));
+                    if all && let Some(value) = lights.average() {
+                        self.range(
+                            b,
+                            0,
+                            t("Все экраны", "All displays"),
+                            Slide::Brightness(None),
+                            value,
+                            &pct(value),
+                        );
+                    }
+                    for (i, row) in rows.iter().enumerate() {
+                        let title = format!(
+                            "{} {}  ·  {}",
+                            t("Экран", "Display"),
+                            row.display + 1,
+                            row.protocol
+                        );
+                        let line = i + usize::from(all);
+                        if let Some(n) = row.value {
+                            self.range(
+                                b,
+                                line,
+                                &title,
+                                Slide::Brightness(Some(i)),
+                                n as f32 / 100.,
+                                &format!("{n}%"),
+                            );
+                        } else {
+                            self.action(b, line, &title, t("Недоступно", "Unavailable"), Act::None);
+                        }
+                    }
+                    if rows.iter().any(|r| r.failed) {
+                        self.note(t("Монитор не подтвердил изменение яркости. Проверьте режим изображения и HDR.","The monitor did not confirm the new brightness. Check the picture mode and HDR."));
+                    }
+                    if rows.iter().any(|r| r.value.is_none()) {
+                        self.note(t("Для внешнего монитора включите DDC/CI в меню самого монитора. Некоторые экраны и переходники не поддерживают управление яркостью.","Enable DDC/CI in the monitor menu. Some displays and adapters do not support brightness controls."));
+                    }
+                }
                 self.toggles(&[
                     (
                         t("Тёплые цвета вечером", "Warm colors"),

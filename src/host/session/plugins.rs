@@ -13,8 +13,17 @@ use windows::{
     core::s,
 };
 
-const NAMES: [&str; 2] = ["LumaTray.exe", "LumaAnimations.dll"];
-const TAG: &str = "v2.2.0";
+mod audio;
+const NAMES: [&str; PLUGIN_COUNT] = [
+    "LumaTray.exe",
+    "LumaAnimations.dll",
+    "LumaWindows.dll",
+    "LumaJelly.dll",
+    "LumaClicks.dll",
+];
+fn tag(i: usize) -> &'static str {
+    if i < 2 { "v2.2.0" } else { "v2.3.0" }
+}
 const LIMIT: usize = 4 * 1024 * 1024;
 fn digest(i: usize) -> &'static str {
     include_str!("../../../plugins/sha256.txt")
@@ -23,13 +32,14 @@ fn digest(i: usize) -> &'static str {
         .unwrap_or("")
 }
 fn path(i: usize) -> PathBuf {
-    #[cfg(test)]
-    if let Some(dir) = std::env::var_os("LUMA_TEST_PLUGIN_DIR") {
+    if (cfg!(test) || TESTING.get())
+        && let Some(dir) = std::env::var_os("LUMA_TEST_PLUGIN_DIR")
+    {
         return PathBuf::from(dir).join(NAMES[i]);
     }
     Prefs::path()
         .with_file_name("plugins")
-        .join(TAG)
+        .join(tag(i))
         .join(NAMES[i])
 }
 fn checked(i: usize) -> Option<fs::File> {
@@ -50,7 +60,11 @@ fn checked(i: usize) -> Option<fs::File> {
     updates::matches_digest(&bytes, digest(i)).then_some(file)
 }
 fn fetch(i: usize) -> Option<()> {
-    let url = format!("/lentauhc/LumaShell/releases/download/{TAG}/{}", NAMES[i]);
+    let url = format!(
+        "/lentauhc/LumaShell/releases/download/{}/{}",
+        tag(i),
+        NAMES[i]
+    );
     let bytes = updates::get("github.com", &url, LIMIT)?;
     if !updates::matches_digest(&bytes, digest(i)) {
         return None;
@@ -71,20 +85,20 @@ fn fetch(i: usize) -> Option<()> {
     checked(i).map(|_| ())
 }
 type Curve = unsafe extern "C" fn(u32, f32) -> f32;
-struct MotionLib(HMODULE, Curve);
-impl Drop for MotionLib {
+struct EffectLib(HMODULE, Curve);
+impl Drop for EffectLib {
     fn drop(&mut self) {
         unsafe {
             let _ = FreeLibrary(self.0);
         }
     }
 }
-impl MotionLib {
-    fn load() -> Option<Self> {
-        let _guard = checked(1)?;
+impl EffectLib {
+    fn load(i: usize) -> Option<Self> {
+        let _guard = checked(i)?;
         unsafe {
             let h = LoadLibraryExW(
-                &HSTRING::from(path(1).as_os_str()),
+                &HSTRING::from(path(i).as_os_str()),
                 None,
                 LOAD_LIBRARY_SEARCH_SYSTEM32,
             )
@@ -103,12 +117,13 @@ impl MotionLib {
 type Buttons = Vec<(u64, String)>;
 #[derive(Default)]
 pub(crate) struct Plugins {
-    installed: [bool; 2],
-    enabled: [bool; 2],
-    jobs: [Option<JoinHandle<Option<()>>>; 2],
+    installed: [bool; PLUGIN_COUNT],
+    enabled: [bool; PLUGIN_COUNT],
+    jobs: [Option<JoinHandle<Option<()>>>; PLUGIN_COUNT],
     tray: Option<JoinHandle<Option<Buttons>>>,
     pub buttons: Buttons,
-    lib: Option<MotionLib>,
+    libs: [Option<EffectLib>; PLUGIN_COUNT],
+    player: Option<audio::Player>,
     pub page: f32,
     pub swipe: bool,
     target: usize,
@@ -131,14 +146,35 @@ impl Plugins {
         self.tray.is_some()
     }
     fn apply(&mut self, i: usize, enabled: bool) {
+        if i == 0 {
+            self.enabled[i] = enabled && checked(i).is_some();
+            return;
+        }
+        self.libs[i] = if enabled { EffectLib::load(i) } else { None };
+        self.enabled[i] = self.libs[i].is_some();
         if i == 1 {
-            self.lib = if enabled { MotionLib::load() } else { None };
-            self.enabled[i] = self.lib.is_some();
             self.zoom = None;
             self.reset_page();
-        } else {
-            self.enabled[i] = enabled && checked(i).is_some();
+        } else if i == 4 {
+            self.player = self.libs[i].as_ref().and_then(audio::Player::start);
+            self.enabled[i] = self.player.is_some();
+            // The mixer owns its waveforms. No DLL code runs on its worker.
+            self.libs[i] = None;
         }
+    }
+    pub fn play_button(&self, act: Act, level: u8) {
+        if !TESTING.get()
+            && !cfg!(test)
+            && let Some(player) = &self.player
+        {
+            player.play(act, level);
+        }
+    }
+    pub(super) fn sample(&self, i: usize, kind: u32, t: f32) -> f32 {
+        let t = t.clamp(0., 1.);
+        self.libs[i]
+            .as_ref()
+            .map_or(t, |l| unsafe { (l.1)(kind, t) })
     }
     pub fn reset_page(&mut self) {
         self.page = 0.;
@@ -147,20 +183,19 @@ impl Plugins {
         self.start = None;
     }
     fn curve(&self, kind: u32, t: f32) -> f32 {
-        let t = t.clamp(0., 1.);
-        self.lib.as_ref().map_or(t, |l| unsafe { (l.1)(kind, t) })
+        self.sample(1, kind, t)
     }
 }
 impl State {
     pub fn init_plugins(&mut self) {
-        for i in 0..2 {
+        for i in 0..PLUGIN_COUNT {
             self.plugins.installed[i] = checked(i).is_some();
             self.plugins
                 .apply(i, self.pref.plugins[i] && self.plugins.installed[i]);
         }
     }
     pub fn plugin_action(&mut self, i: usize) {
-        if i >= 2 || TESTING.get() || self.plugins.busy(i) {
+        if i >= PLUGIN_COUNT || TESTING.get() || self.plugins.busy(i) {
             return;
         }
         if !self.plugins.installed(i) {
@@ -226,7 +261,7 @@ impl State {
     }
     pub fn poll_plugins(&mut self) -> bool {
         let mut changed = false;
-        for i in 0..2 {
+        for i in 0..PLUGIN_COUNT {
             if self.plugins.jobs[i]
                 .as_ref()
                 .is_some_and(|j| j.is_finished())
@@ -271,7 +306,7 @@ impl State {
     pub fn fx(&self, i: usize) -> bool {
         self.plugins.active(1) && self.pref.motion && self.pref.fx[i]
     }
-    fn duration(&self) -> f32 {
+    pub(super) fn duration(&self) -> f32 {
         [0.46, 0.30, 0.18][self.pref.speed.min(2) as usize]
     }
     pub fn entry_scale(&self) -> f32 {
@@ -370,6 +405,17 @@ impl State {
 mod tests {
     use super::*;
     #[test]
+    fn migrate_optional_plugins() {
+        let p: Prefs =
+            serde_json::from_str(r#"{"plugins":[true,false],"english":true,"scale":1.3}"#).unwrap();
+        assert_eq!(p.plugins, [true, false, false, false, false]);
+        assert!(p.english && p.scale == 1.3);
+        let new: Prefs = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+        assert_eq!(new.plugins, p.plugins);
+        assert_eq!(new.jelly_strength, 1);
+        assert_eq!(new.click_level, 1);
+    }
+    #[test]
     fn separate_optional_features() {
         let mut s = crate::showcase::fixture();
         assert!(!s.fx(0) && !s.plugins.active(0));
@@ -397,14 +443,17 @@ mod tests {
     fn compiled_plugins() {
         assert!(std::env::var_os("LUMA_TEST_PLUGIN_DIR").is_some());
         let mut s = crate::showcase::fixture();
-        s.pref.plugins = [false; 2];
+        s.pref.plugins = [false; PLUGIN_COUNT];
         s.init_plugins();
-        for i in 0..2 {
+        for i in 0..PLUGIN_COUNT {
             assert!(s.plugins.installed(i) && !s.plugins.active(i));
             s.plugin_action(i);
             assert!(s.plugins.active(i));
         }
         assert!((s.plugins.curve(0, 0.5) - 0.9375).abs() < 0.001);
+        assert!((s.plugins.sample(2, 0, 0.7) - 1.).abs() < 0.07);
+        assert!(s.plugins.sample(3, 3, 0.15) < 0.);
+        audio::test_waveforms(&EffectLib::load(4).unwrap());
         s.tray_action(None);
         let start = Instant::now();
         while s.plugins.tray_pending() && start.elapsed().as_secs() < 10 {
@@ -412,7 +461,7 @@ mod tests {
             s.poll_plugins();
         }
         assert!(!s.plugins.buttons.is_empty());
-        for i in 0..2 {
+        for i in 0..PLUGIN_COUNT {
             s.plugin_action(i);
             assert!(!s.plugins.active(i));
         }
@@ -422,7 +471,7 @@ mod tests {
     fn public_plugin_downloads() {
         let dir = PathBuf::from(std::env::var_os("LUMA_TEST_PLUGIN_DIR").unwrap());
         assert!(dir.is_absolute() && dir.read_dir().unwrap().next().is_none());
-        for i in 0..2 {
+        for i in 0..PLUGIN_COUNT {
             assert!(fetch(i).is_some());
         }
         compiled_plugins();

@@ -1,6 +1,6 @@
 [package]
 name = "luma-shell"
-version = "2.2.0"
+version = "2.3.0"
 edition = "2024"
 default-run = "luma-shell"
 description = "Luma Shell — a reversible, multi-display Windows desktop"
@@ -11,7 +11,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 image = { version = "0.24.9", default-features = false, features = ["png", "bmp", "ico", "gif", "webp"] }
 windows = { version = "0.62.2", features = [
- "Media_Control", "Foundation", "Win32_System_WinRT",
+ "Media_Control", "Foundation", "Win32_System_WinRT", "Win32_System_ProcessStatus",
+ "Win32_System_Wmi", "Win32_Devices_Display",
  "Win32_Networking_WinHttp", "Win32_Security_Cryptography",
  "Win32_Foundation", "Win32_Graphics_Direct2D", "Win32_Graphics_Direct2D_Common",
  "Win32_Graphics_DirectWrite", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi",

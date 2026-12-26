@@ -230,26 +230,11 @@ impl Strip {
             })
         }
     }
-    fn draw(&mut self, s: &mut State, art: &Art, client: RECT, show: bool) -> Result<()> {
+    fn draw(&mut self, s: &mut State, client: RECT, show: bool) -> Result<()> {
         let origin = pt(
             self.origin.x as f32 / s.scale,
             self.origin.y as f32 / s.scale,
         );
-        if !self.top {
-            for (icon, _) in &s.dock_items {
-                let key = match icon {
-                    Icon::Link(i) => s.programs.get(*i).map(|p| &p.key),
-                    Icon::Task(h) => s.tasks.iter().find(|t| t.hwnd == *h).map(|t| &t.file),
-                    _ => None,
-                };
-                if let Some(key) = key
-                    && !self.art.extra.contains_key(key)
-                    && let Some(px) = art.extra_src.get(key)
-                {
-                    self.art.extra.insert(key.clone(), px.upload(&self.c)?);
-                }
-            }
-        }
         self.hits = ui::edge(s, &self.c, &self.art, self.top, origin);
         self.c.end()?;
         unsafe {
@@ -414,7 +399,7 @@ impl Edges {
             s.animating = false;
             s.arrange_dock();
             s.dock_visible = 1.;
-            strip.draw(s, art, client, true)?;
+            strip.draw(s, client, true)?;
         }
         Ok(())
     }
@@ -425,7 +410,7 @@ impl Edges {
         }
         for top in [true, false] {
             let mut strip = Strip::new(s, art, top, client)?;
-            strip.draw(s, art, client, false)?;
+            strip.draw(s, client, false)?;
             if strip.hits.is_empty() {
                 return Err(E_FAIL.into());
             }

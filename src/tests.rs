@@ -835,7 +835,7 @@ fn every_slider_commits_only_on_release_and_escape_discards_preview() {
         Slide::Size,
         Slide::Glass,
         Slide::Zoom,
-        Slide::Dim,
+        Slide::Brightness(None),
         Slide::Volume,
         Slide::Input(crate::settings_db::InputSetting::Pointer),
     ] {
@@ -880,7 +880,9 @@ fn every_slider_commits_only_on_release_and_escape_discards_preview() {
             Slide::Size => assert_eq!(s.pref.dock_size, 78.),
             Slide::Glass => assert_eq!(s.pref.glass, 1.),
             Slide::Zoom => assert_eq!(s.pref.zoom, 2.1),
-            Slide::Dim => assert_eq!(s.pref.dim, 1.),
+            Slide::Brightness(_) => {
+                assert!(s.brightness.average().is_none() && s.effects.is_empty())
+            }
             Slide::Volume => assert!(matches!(&s.effects[..], [Effect::Sound(Some(1.), false)])),
             Slide::Input(k) => assert_eq!(s.input.get(k), Some(k.range().1)),
         }

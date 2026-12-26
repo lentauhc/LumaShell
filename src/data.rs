@@ -184,6 +184,16 @@ pub struct Stroke {
     pub thickness: f32,
     pub pts: Vec<[f32; 2]>,
 }
+pub const PLUGIN_COUNT: usize = 5;
+
+// Older profiles contain only Tray and Animations. Missing slots stay off.
+fn read_plugins<'de, D: serde::Deserializer<'de>>(d: D) -> Result<[bool; PLUGIN_COUNT], D::Error> {
+    let mut enabled = [false; PLUGIN_COUNT];
+    for (slot, flag) in enabled.iter_mut().zip(Vec::<bool>::deserialize(d)?) {
+        *slot = flag;
+    }
+    Ok(enabled)
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Prefs {
@@ -214,7 +224,10 @@ pub struct Prefs {
     pub indicators: bool,
     pub recent: bool,
     pub show_desktop: bool,
-    pub plugins: [bool; 2],
+    #[serde(deserialize_with = "read_plugins")]
+    pub plugins: [bool; PLUGIN_COUNT],
+    pub jelly_strength: u8,
+    pub click_level: u8,
     pub fx: [bool; 3],
     pub speed: u8,
     pub desktop_positions: std::collections::BTreeMap<PathBuf, [i32; 2]>,
@@ -228,7 +241,6 @@ pub struct Prefs {
     pub date: bool,
     pub time24: bool,
     pub seconds: bool,
-    pub dim: f32,
     pub warm: bool,
     pub focus: bool,
     pub sound_icon: bool,
@@ -279,7 +291,9 @@ impl Default for Prefs {
             indicators: true,
             recent: false,
             show_desktop: false,
-            plugins: [false; 2],
+            plugins: [false; PLUGIN_COUNT],
+            jelly_strength: 1,
+            click_level: 1,
             fx: [true; 3],
             speed: 1,
             desktop_positions: Default::default(),
@@ -293,7 +307,6 @@ impl Default for Prefs {
             date: true,
             time24: true,
             seconds: false,
-            dim: 1.,
             warm: false,
             focus: false,
             sound_icon: false,
@@ -354,7 +367,8 @@ impl Prefs {
         pref.zoom = pref.zoom.clamp(1.1, 2.1);
         pref.scale = pref.scale.clamp(0.8, 1.5);
         pref.speed = pref.speed.min(2);
-        pref.dim = pref.dim.clamp(0.35, 1.);
+        pref.jelly_strength = pref.jelly_strength.min(2);
+        pref.click_level = pref.click_level.min(2);
         pref.dock
             .retain(|p| !matches!(p, Pin::Local(Downloads | Trash)));
         for point in pref.widget_pos.iter_mut().flatten() {

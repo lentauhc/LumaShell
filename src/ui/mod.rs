@@ -132,7 +132,11 @@ pub fn scene(s: &mut State, c: &Canvas, art: &Art, scene: Scene) {
             }
         }
         Scene::Client(app) => {
-            if let Some(mut win) = s.win(app).cloned() {
+            if let Some(mut win) = s
+                .win(app)
+                .or_else(|| s.leaving.as_ref().map(|l| &l.win).filter(|w| w.app == app))
+                .cloned()
+            {
                 win.b = s.screen;
                 c.rect(s.screen, u.p.base);
                 u.window(&win);
@@ -304,7 +308,9 @@ impl Ui<'_> {
         match icon {
             Icon::Local(a) if (a as usize) < 23 && a != Calendar => {
                 c.shadow(b, rad, d * 0.045, d * 0.025, 0.16);
-                c.bitmap(&self.art.icons[a as usize], b, None, 1.);
+                if let Some(img) = self.art.icon(c, a as usize) {
+                    c.bitmap(img, b, None, 1.);
+                }
             }
             Icon::Local(Calendar) => {
                 c.shadow(b, rad, 2., 1., 0.15);
@@ -410,8 +416,8 @@ impl Ui<'_> {
                     _ => None,
                 };
                 c.shadow(b, rad, d * 0.052, d * 0.028, 0.18);
-                if let Some(img) = key.and_then(|k| self.art.extra.get(k)) {
-                    c.fit(img, b);
+                if let Some(img) = key.and_then(|k| self.art.texture(c, k)) {
+                    c.fit(&img, b);
                 } else {
                     let title = s.title(icon);
                     let hue = key
@@ -578,11 +584,16 @@ impl Ui<'_> {
             if !value.is_empty() {
                 c.place(&run, pos, ink)
             }
-            if active && (s.blink.elapsed().as_millis() / 530).is_multiple_of(2) {
-                c.rect(
-                    r(pos.x + caret.x, pos.y + caret.y + 1., 1.65, ht - 2.),
-                    self.p.tint,
-                );
+            if active {
+                let on = (s.blink.elapsed().as_millis() / 530).is_multiple_of(2);
+                let bar = r(pos.x + caret.x, pos.y + caret.y + 1., 1.65, ht - 2.);
+                if s.shell && f == Field::Query && s.panel == Panel::Launchpad {
+                    let k = s.scale;
+                    let pixels = r(bar.x * k, bar.y * k, bar.w * k, bar.h * k);
+                    c.search_caret.set(Some((pixels, self.p.tint, on)));
+                } else if on {
+                    c.rect(bar, self.p.tint);
+                }
             }
         });
     }

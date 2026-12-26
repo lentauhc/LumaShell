@@ -4,9 +4,10 @@
 use super::*;
 use windows::core::{BOOL, HSTRING};
 mod background;
-mod dimmer;
+pub(crate) mod brightness;
 mod fullscreen;
 mod keys;
+mod motion;
 pub(crate) mod plugins;
 pub mod rescue;
 mod routing;
@@ -235,12 +236,12 @@ struct Session {
     views: Vec<View>,
     target: usize,
     drag: Option<Drag>,
+    motion: Option<motion::Effect>,
     keys: Option<keys::Keys>,
     guard: Option<rescue::Guard>,
     router: routing::Router,
     background: background::Background,
     updates: updates::Updater,
-    dimmer: dimmer::Dimmer,
     started: bool,
     applied: bool,
     bar_refresh: bool,
@@ -261,6 +262,7 @@ impl Drop for Session {
     fn drop(&mut self) {
         routing::Router::protect(false);
         self.keys.take();
+        self.motion.take();
         self.views.clear();
         if self.applied
             && let Some(g) = &self.guard
@@ -283,7 +285,7 @@ impl Session {
         }
         let screens = enumerate()?;
         let hwnd = controller(TESTING.get())?;
-        let mut host = Host::init(hwnd, prefs, path)?;
+        let mut host = Host::init(hwnd, prefs, path, true)?;
         host.state.shell = true;
         if !TESTING.get() {
             host.state.init_plugins();
@@ -301,12 +303,12 @@ impl Session {
             target: 0,
             views: Vec::new(),
             drag: None,
+            motion: None,
             keys: None,
             guard: None,
             router: Default::default(),
             background: Default::default(),
             updates: Default::default(),
-            dimmer: Default::default(),
             started: false,
             applied: false,
             bar_refresh: false,
@@ -361,7 +363,8 @@ impl Session {
         }
     }
     fn build_desktops(&mut self) -> TestResult {
-        self.dimmer.reset();
+        self.motion.take();
+        self.host.state.brightness.reset();
         self.host.state.layout.monitors = self.screens.iter().map(|d| d.rect).collect();
         self.host.state.layout.slots.clear();
         self.drag = None;
@@ -563,11 +566,10 @@ impl Session {
                 if let Client(a) = role {
                     let v = &mut self.views[idx];
                     let minimized = unsafe { IsIconic(h) }.as_bool();
-                    if v.minimized != minimized {
-                        v.minimized = minimized;
-                        if let Some(w) = self.host.state.window_mut(a) {
-                            w.minimized = minimized;
-                        }
+                    if v.minimized != minimized
+                        && let Some(w) = self.host.state.window_mut(a)
+                    {
+                        w.minimized = minimized;
                     }
                     if !minimized
                         && let Some(rc) = rect_of(h)
@@ -830,6 +832,7 @@ impl Session {
     }
     fn sync(&mut self) -> TestResult {
         self.integrate()?;
+        self.animate_clients();
         let s = &self.host.state;
         let old = self.panel;
         let panel = s.panel;
@@ -870,10 +873,14 @@ impl Session {
             self.repaint(false);
             self.panel = panel;
         }
-        for w in self.host.state.wins.clone() {
-            if !self.views.iter().any(|v| v.role == Client(w.app)) {
-                let idx = self.add(Client(w.app), target)?;
+        for i in 0..self.host.state.wins.len() {
+            let app = self.host.state.wins[i].app;
+            if !self.views.iter().any(|v| v.role == Client(app)) {
+                let idx = self.add(Client(app), target)?;
                 self.views[idx].render = true;
+                if self.host.state.transitions() && !self.host.state.wins[i].minimized {
+                    self.begin_motion(idx, motion::Kind::Open);
+                }
             }
         }
         if opened && self.which(Overlay, target).is_none() {
@@ -898,7 +905,7 @@ impl Session {
                     let Some(w) = state.win(a) else { continue };
                     if v.minimized != w.minimized {
                         v.minimized = w.minimized;
-                        if !TESTING.get() {
+                        if !TESTING.get() && unsafe { IsIconic(v.hwnd) }.as_bool() != w.minimized {
                             unsafe {
                                 let _ = ShowWindow(
                                     v.hwnd,
@@ -985,11 +992,7 @@ impl Session {
         if let Some(i) = front {
             self.views[i].front();
         }
-        self.dimmer.sync(
-            &self.screens,
-            self.host.state.pref.dim,
-            front.is_some() || reinstate,
-        )?;
+        drew |= self.motion_frame();
         if drew {
             self.last_frame = Instant::now();
         }
@@ -1147,7 +1150,7 @@ impl Session {
         let fg = unsafe { GetForegroundWindow() };
         let changed = fg != self.last_fg;
         let ours = self.views.iter().any(|v| v.hwnd == fg);
-        if changed || self.last_tasks.elapsed().as_millis() >= 1000 {
+        if changed || self.last_tasks.elapsed().as_millis() >= 2000 {
             self.last_tasks = Instant::now();
             let tasks = platform::tasks();
             let s = &mut self.host.state;
@@ -1216,6 +1219,83 @@ impl Session {
         }
         Ok(())
     }
+    fn tick_views(&mut self) {
+        let h = &mut self.host;
+        let t = h.state.time;
+        let blink = h.last_blink;
+        let status = h.state.status.clone();
+        let toast = h.state.toast.is_some();
+        let global = std::mem::take(&mut h.render);
+        h.tick();
+        let timed = std::mem::replace(&mut h.render, global);
+        let icons =
+            (h.pending_files || h.pending_icons) && h.last_icons.elapsed().as_millis() >= 45;
+        if !timed && !icons {
+            return;
+        }
+        let s = &h.state;
+        let sec = s.time.s != t.s;
+        let min = s.time.h != t.h || s.time.m != t.m;
+        let changed = status != s.status;
+        let cursor = blink != h.last_blink;
+        let search = s.panel.search() || s.panel == Panel::FolderName;
+        // Date and system theme can affect every surface. Expired notices are
+        // removed by sync, without repainting the content underneath.
+        if t.day != s.time.day || status.dark != s.status.dark || (!toast && s.toast.is_some()) {
+            h.render = true;
+        }
+        for v in &mut self.views {
+            v.render |= match v.role {
+                Top => min || sec && s.pref.seconds || changed,
+                Desktop => {
+                    sec && s.pref.widgets[0]
+                        || changed && s.pref.widgets.iter().any(|&b| b)
+                        || icons && h.pending_files && s.pref.show_desktop
+                }
+                Dock => icons && h.pending_icons,
+                Overlay => {
+                    let clock = s.panel == Panel::Launchpad
+                        && sec
+                        && v.hits().iter().any(|h| {
+                            matches!(
+                                h.act,
+                                Act::Launch(Icon::Local(Clock)) | Act::Dock(Icon::Local(Clock))
+                            )
+                        });
+                    icons
+                        || changed
+                        || min
+                        || clock
+                        || cursor
+                            && search
+                            && (s.panel != Panel::Launchpad
+                                || v.render
+                                || v.moving
+                                || !v.blink_search(h.last_blink))
+                }
+                Client(a) => {
+                    cursor && !search && s.active() == Some(a)
+                        || match a {
+                            Settings => {
+                                changed
+                                    || sec && matches!(s.settings.page, Page::Clock | Page::Widgets)
+                                    || icons && h.pending_icons && s.settings.page == Page::Dock
+                            }
+                            Monitor => sec,
+                            Clock => sec || s.work.watch.since.is_some(),
+                            Finder | Photos | Videos | Music => icons && h.pending_files,
+                            _ => false,
+                        }
+                }
+                _ => false,
+            };
+        }
+        if icons {
+            h.pending_files = false;
+            h.pending_icons = false;
+            h.last_icons = Instant::now();
+        }
+    }
     fn pump(&mut self) -> TestResult {
         let mut msg = MSG::default();
         unsafe {
@@ -1249,7 +1329,12 @@ impl Session {
         if self.host.state.poll_plugins() {
             self.repaint(true);
         }
-        self.host.tick();
+        self.tick_views();
+        if self.host.state.brightness_update() {
+            for v in &mut self.views {
+                v.render |= matches!(v.role, Overlay | Client(Settings));
+            }
+        }
         if self
             .host
             .state
@@ -1289,11 +1374,13 @@ impl Session {
         let busy = self
             .views
             .iter()
-            .any(|v| v.visible && (v.moving || v.render && !v.minimized))
-            || self.drag.is_some()
+            .any(|v| v.visible && !v.minimized && (v.moving || v.render))
+            || self.motion.is_some()
             || s.work.watch.since.is_some() && s.active() == Some(Clock);
         let timeout = if busy {
             16u32.saturating_sub(self.last_frame.elapsed().as_millis() as u32)
+        } else if self.host.pending_files || self.host.pending_icons {
+            45
         } else if s.pref.hide {
             55
         } else {

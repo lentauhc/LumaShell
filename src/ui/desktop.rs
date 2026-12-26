@@ -264,9 +264,6 @@ impl Ui<'_> {
         if !s.shell && s.pref.warm {
             c.rect(s.screen, rgb(0xff8b31).a(0.135));
         }
-        if !s.shell && s.pref.dim < 1. {
-            c.rect(s.screen, BLACK.a(1. - s.pref.dim));
-        }
     }
     pub(super) fn topbar(&self) {
         let s = self.s;

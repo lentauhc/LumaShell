@@ -208,16 +208,18 @@ impl Role {
         }
     }
 }
-struct Dib {
+pub(super) struct Dib {
     dc: HDC,
     bitmap: HBITMAP,
     prior: HGDIOBJ,
     ptr: *mut u8,
+    caret: Vec<(usize, [u8; 4])>,
+    ink: [u8; 4],
     w: i32,
     h: i32,
 }
 impl Dib {
-    fn new(w: i32, h: i32) -> Result<Self> {
+    pub(super) fn new(w: i32, h: i32) -> Result<Self> {
         if w <= 0 || h <= 0 || w as i64 * h as i64 > 100_000_000 {
             return Err(E_INVALIDARG.into());
         }
@@ -253,16 +255,60 @@ impl Dib {
                 bitmap,
                 prior,
                 ptr: ptr.cast(),
+                caret: Vec::new(),
+                ink: [0; 4],
                 w,
                 h,
             })
         }
     }
-    fn paint(&self, h: HWND, c: &Canvas, rc: RECT) -> Result<()> {
+    pub(super) fn size(&self) -> (u32, u32) {
+        (self.w as u32, self.h as u32)
+    }
+    pub(super) fn pixels(&mut self) -> &mut [u8] {
+        // The selected top-down DIB owns four bytes per pixel for its lifetime.
+        unsafe { std::slice::from_raw_parts_mut(self.ptr, self.w as usize * self.h as usize * 4) }
+    }
+    pub(super) fn paint(&mut self, h: HWND, c: &Canvas, rc: RECT) -> Result<()> {
+        let stride = self.w;
+        c.copy_region(self.pixels(), width(rc), height(rc), stride)?;
+        self.caret.clear();
+        if let Some((b, tint, on)) = c.search_caret.get() {
+            let [blue, green, red, _] = tint.0.to_le_bytes();
+            self.ink = [blue, green, red, 255];
+            let x = b.x.round() as usize;
+            let y = b.y.round() as usize;
+            let right = x
+                .saturating_add(b.w.round().max(1.) as usize)
+                .min(width(rc) as usize);
+            let bottom = y
+                .saturating_add(b.h.round() as usize)
+                .min(height(rc) as usize);
+            for row in y..bottom {
+                for col in x..right {
+                    let offset = (row * stride as usize + col) * 4;
+                    let pixel = self.pixels()[offset..offset + 4].try_into().unwrap();
+                    self.caret.push((offset, pixel));
+                }
+            }
+            self.blink(on);
+        }
+        self.present(h, rc)
+    }
+    // Patch the few pixels under the insertion bar. The scene, wallpaper
+    // and icon textures stay in place while the user pauses between keys.
+    fn blink(&mut self, on: bool) {
+        for i in 0..self.caret.len() {
+            let (offset, bg) = self.caret[i];
+            let pixel = if on { self.ink } else { bg };
+            self.pixels()[offset..offset + 4].copy_from_slice(&pixel);
+        }
+    }
+    pub(super) fn present(&self, h: HWND, rc: RECT) -> Result<()> {
+        if width(rc) > self.w || height(rc) > self.h {
+            return Err(E_INVALIDARG.into());
+        }
         unsafe {
-            let out =
-                std::slice::from_raw_parts_mut(self.ptr, self.w as usize * self.h as usize * 4);
-            c.copy_region(out, width(rc), height(rc), self.w)?;
             let alpha = BLENDFUNCTION {
                 BlendOp: AC_SRC_OVER as u8,
                 SourceConstantAlpha: 255,
@@ -430,8 +476,7 @@ impl View {
         };
         let setup = (|| -> Result<_> {
             let layer = ex.contains(WS_EX_LAYERED);
-            let capacity = if layer { role.backing(d, s) } else { rc };
-            let (w, h) = (width(capacity).max(1), height(capacity).max(1));
+
             let c = if layer {
                 Canvas::new(None, w as u32, h as u32)?
             } else {
@@ -498,7 +543,7 @@ impl View {
         }
         Ok(out)
     }
-    fn art_for(role: Role, art: &Art, c: &Canvas) -> Result<Art> {
+    pub(super) fn art_for(role: Role, art: &Art, c: &Canvas) -> Result<Art> {
         art.for_window(
             c,
             matches!(role, Desktop | Client(Settings | About)),
@@ -589,6 +634,15 @@ impl View {
     pub fn dock_context(&self, s: &mut State) {
         self.motion.load(s);
     }
+    pub fn blink_search(&mut self, on: bool) -> bool {
+        if let Some(dib) = &mut self.dib
+            && !dib.caret.is_empty()
+        {
+            dib.blink(on);
+            return dib.present(self.hwnd, self.rc).is_ok();
+        }
+        false
+    }
     pub fn hits(&self) -> &[Hit] {
         &self.map.hits
     }
@@ -622,36 +676,13 @@ impl View {
         } else if self.role == Desktop {
             self.moving = s.animate_icon();
         }
-        let dock_preview = self.role == Client(Settings) && s.settings.page == Page::Dock;
-        if dock_preview || !matches!(self.role, Top | Notice | Update | Client(Settings)) {
-            if self.art.extra.len() > 360 + s.desktop.entries.len() {
-                self.art.extra.retain(|k, _| !k.starts_with("file:"));
-            }
-            if self.role == Dock || dock_preview {
-                let count = if dock_preview { 8 } else { s.dock_items.len() };
-                for &(icon, _) in s.dock_items.iter().take(count) {
-                    let key = match icon {
-                        Icon::Link(i) => s.programs.get(i).map(|l| &l.key),
-                        Icon::Task(h) => s.tasks.iter().find(|t| t.hwnd == h).map(|t| &t.file),
-                        _ => None,
-                    };
-                    if let Some(k) = key {
-                        self.art.sync_texture(&self.canvas, src, k)?;
-                    }
-                }
-            } else {
-                for key in src.extra_src.keys() {
-                    if key.starts_with("file:")
-                        == matches!(
-                            self.role,
-                            Desktop | Client(Finder | Photos | Music | Videos)
-                        )
-                        || self.role == Overlay
-                    {
-                        self.art.sync_texture(&self.canvas, src, key)?;
-                    }
-                }
-            }
+        if self.art.extra.get_mut().len() > 360 + s.desktop.entries.len() {
+            self.art
+                .extra
+                .get_mut()
+                .retain(|k, _| !k.starts_with("file:"));
+        }
+        {
             if let Client(Preview) = self.role {
                 if let Some((key, px)) = &src.photo_src {
                     if self.art.photo.as_ref().is_none_or(|(k, _)| k != key) {
@@ -686,8 +717,14 @@ impl View {
             c.reset();
         }
         c.end()?;
-        if let Some(ref dib) = self.dib {
+        if let Some(ref mut dib) = self.dib {
             dib.paint(self.hwnd, c, self.rc)?;
+        } else {
+            // EndDraw can invalidate an occluded target. This presentation has
+            // already repainted the entire client area.
+            unsafe {
+                let _ = ValidateRect(Some(self.hwnd), None);
+            }
         }
         self.render = false;
         for i in 0..s.areas.len() {

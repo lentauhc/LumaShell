@@ -54,6 +54,7 @@ pub struct Canvas {
     layouts: RefCell<HashMap<CacheKey, TextRun>>,
     layers: RefCell<Vec<ID2D1Layer>>,
     depth: std::cell::Cell<usize>,
+    pub search_caret: std::cell::Cell<Option<(Rect, Color, bool)>>,
 }
 pub type Bitmap = ID2D1Bitmap;
 fn rounded(b: Rect, rad: f32) -> D2D1_ROUNDED_RECT {
@@ -142,6 +143,7 @@ impl Canvas {
                 layouts: Default::default(),
                 layers: Default::default(),
                 depth: Default::default(),
+                search_caret: Default::default(),
             })
         }
     }
@@ -211,6 +213,7 @@ impl Canvas {
         }
     }
     pub fn begin_frame(&self, scale: f32) {
+        self.search_caret.set(None);
         unsafe {
             self.target.SetDpi(96. * scale, 96. * scale);
             self.target.BeginDraw();

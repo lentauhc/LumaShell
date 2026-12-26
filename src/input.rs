@@ -394,6 +394,9 @@ impl State {
             return;
         }
         self.dispatch(act, rect);
+        if !press.dragged {
+            self.plugins.play_button(act, self.pref.click_level);
+        }
     }
     pub fn context(&mut self, p: Point) {
         self.pressed = None;

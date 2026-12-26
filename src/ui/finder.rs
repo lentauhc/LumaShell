@@ -3,11 +3,12 @@ use FilesCmd as F;
 impl Ui<'_> {
     pub(super) fn file_icon(&self, f: &File, b: Rect) {
         let c = self.c;
-        if f.kind == Kind::Dir && !self.art.extra.contains_key(&f.id()) {
+        let texture = self.art.texture(c, &f.id());
+        if f.kind == Kind::Dir && texture.is_none() {
             self.folder_icon(b, false);
             return;
         }
-        if let Some(image) = self.art.extra.get(&f.id()) {
+        if let Some(image) = texture.as_ref() {
             if f.kind == Kind::Image {
                 let size = unsafe { image.GetSize() };
                 let ratio = (b.w / size.width).min(b.h / size.height);

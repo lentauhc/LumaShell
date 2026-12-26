@@ -160,7 +160,7 @@ impl State {
     }
     fn close_win(&mut self, a: App, fold: bool) {
         if !self.demo
-            && !self.shell
+            && (!self.shell || self.plugins.active(2))
             && self.pref.motion
             && self.pref.use_animations
             && let Some(w) = self.win(a).filter(|w| !w.minimized)
@@ -431,7 +431,7 @@ impl State {
             .map(|p| p.slider)
     }
     pub fn commit_slider(&mut self, sl: Slide, position: f32) {
-        let v = sl.value(position, self.panel == Panel::Center);
+        let v = sl.value(position);
         let setting = match sl {
             Slide::Input(k) => {
                 let value = self.input.set(k, position);
@@ -441,7 +441,10 @@ impl State {
             Slide::Size => &mut self.pref.dock_size,
             Slide::Zoom => &mut self.pref.zoom,
             Slide::Glass => &mut self.pref.glass,
-            Slide::Dim => &mut self.pref.dim,
+            Slide::Brightness(target) => {
+                self.brightness.request(target, v);
+                return;
+            }
             Slide::Volume => {
                 self.status.muted = false;
                 self.status.sound = v;
@@ -457,9 +460,6 @@ impl State {
         if sl == Slide::Scale || self.shell && matches!(sl, Slide::Size | Slide::Zoom) {
             self.effects.push(Effect::Resize);
         }
-        if sl == Slide::Dim {
-            self.effects.push(Effect::DesktopChanged);
-        }
         self.mark();
     }
     pub fn dispatch(&mut self, act: Act, rect: Rect) {
@@ -472,6 +472,14 @@ impl State {
         }
         match act {
             Act::Plugin(i) => self.plugin_action(i),
+            Act::JellyStrength(i) => {
+                self.pref.jelly_strength = i.min(2);
+                self.mark();
+            }
+            Act::ClickLevel(i) => {
+                self.pref.click_level = i.min(2);
+                self.mark();
+            }
             Act::Speed(i) => {
                 self.pref.speed = i.min(2);
                 self.mark();
