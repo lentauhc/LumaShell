@@ -73,8 +73,8 @@ impl Page {
             Self::Plugins => ("Плагины", "Plugins", "\u{e74c}", 0x9762db),
             Self::Shell => ("Оболочка", "Desktop shell", "\u{e737}", 0x1e75ef),
             Self::System => (
-                "Параметры Windows",
-                "Windows settings",
+                system_text("Параметры Windows", "Настройки Linux"),
+                system_text("Windows settings", "Linux settings"),
                 "\u{e713}",
                 0x767d88,
             ),
@@ -841,7 +841,8 @@ impl State {
                 if !v.iter().any(|i| match i {
                     Icon::Link(j) => matches_task(&self.programs[*j], t),
                     Icon::Task(h) => self.tasks.iter().find(|k| k.hwnd == *h).is_some_and(|k| {
-                        !t.file.is_empty() && k.file.eq_ignore_ascii_case(&t.file) || k.pid == t.pid
+                        !t.file.is_empty() && k.file.eq_ignore_ascii_case(&t.file)
+                            || k.pid != 0 && k.pid == t.pid
                     }),
                     _ => false,
                 }) {
@@ -1120,6 +1121,20 @@ impl State {
     }
 }
 pub fn matches_task(l: &Link, t: &Task) -> bool {
+    #[cfg(target_os = "linux")]
+    if !t.app_id.is_empty() {
+        let name = t.app_id.to_lowercase();
+        let id = name.trim_end_matches(".desktop");
+        let key = l.key.trim_end_matches(".desktop");
+        if !id.is_empty()
+            && (key == id
+                || key.rsplit('.').next() == Some(id)
+                || l.id.as_ref().is_some_and(|v| v.0 == id)
+                || l.name.eq_ignore_ascii_case(id))
+        {
+            return true;
+        }
+    }
     if !t.app_id.is_empty() && l.key == t.app_id {
         return true;
     }
@@ -1157,6 +1172,21 @@ impl Link {
             .file_name()
             .unwrap_or_default()
             .to_string_lossy();
+        #[cfg(target_os = "linux")]
+        match self.key.as_str() {
+            "nemo.desktop"
+            | "thunar.desktop"
+            | "org.kde.dolphin.desktop"
+            | "org.gnome.nautilus.desktop"
+            | "caja.desktop"
+            | "pcmanfm.desktop" => return Some(Finder),
+            "cinnamon-settings.desktop"
+            | "systemsettings.desktop"
+            | "org.gnome.settings.desktop"
+            | "xfce-settings-manager.desktop"
+            | "matecc.desktop" => return Some(Settings),
+            _ => (),
+        }
         if self.key == "microsoft.windows.explorer"
             || self.name.eq_ignore_ascii_case("File Explorer")
             || self.name == "Проводник"

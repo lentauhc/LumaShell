@@ -1,0 +1,43 @@
+0|about|Об этом компьютере|About this computer|info|about-distro|system info-overview|xfce4-about|mate-about
+0|display|Мониторы и разрешение|Displays & resolution|display|kscreen|display|xfce4-display-settings|mate-display-properties
+0|sound|Звук и устройства вывода|Sound & output devices|sound|pulseaudio|sound|pavucontrol|mate-volume-control
+0|apps-volume|Громкость приложений|Application volume|sound|pulseaudio|sound|pavucontrol|mate-volume-control
+0|powersleep|Питание и спящий режим|Power & sleep|power|powerdevilprofilesconfig|power|xfce4-power-manager-settings|mate-power-preferences
+0|storagesense|Диски и хранилище|Disks & storage|!gnome-disks|!filelight|!gnome-disks|gnome-disks|mate-disk-usage-analyzer
+0|notifications|Уведомления|Notifications|notifications|notifications|notifications|xfce4-notifyd-config|mate-notification-properties
+0|quiethours|Режим без уведомлений|Do not disturb|notifications|notifications|notifications|xfce4-notifyd-config|mate-notification-properties
+1|bluetooth|Bluetooth|Bluetooth|!blueman-manager|bluetooth|bluetooth|blueman-manager|blueman-manager
+1|mousetouchpad|Мышь и тачпад|Mouse & touchpad|mouse|mouse|mouse|xfce4-mouse-settings|mate-mouse-properties
+1|devices-touchpad|Сенсорная панель|Touchpad|mouse|touchpad|mouse|xfce4-mouse-settings|mate-mouse-properties
+1|devices-keyboard|Клавиатура|Keyboard|keyboard|keyboard|keyboard|xfce4-keyboard-settings|mate-keyboard-properties
+1|printers|Принтеры|Printers|printers|printer_manager|printers|system-config-printer|system-config-printer
+1|mobile-devices|Подключение телефона|Phone integration|!warpinator|kdeconnect|sharing|warpinator|warpinator
+1|tablet|Графический планшет|Graphics tablet|wacom|wacomtablet|wacom|xfce4-mouse-settings|mate-mouse-properties
+2|network-wifi|Беспроводная сеть Wi-Fi|Wi-Fi|network|networkmanagement|wifi|nm-connection-editor|nm-connection-editor
+2|network-ethernet|Проводная сеть Ethernet|Ethernet|network|networkmanagement|network|nm-connection-editor|nm-connection-editor
+2|network-status|Сетевые подключения и VPN|Network connections & VPN|network|networkmanagement|network|nm-connection-editor|nm-connection-editor
+2|network-proxy|Прокси|Proxy|network|proxy|network|nm-connection-editor|mate-network-properties
+3|personalization-background|Фон рабочего стола|Desktop background|backgrounds|wallpaper|background|xfdesktop-settings|mate-appearance-properties
+3|personalization-colors|Цвета и темы|Colors & themes|themes|colors|background|xfce4-appearance-settings|mate-appearance-properties
+3|fonts|Шрифты|Fonts|fonts|fonts|!gnome-tweaks|xfce4-appearance-settings|mate-appearance-properties
+3|taskbar|Панели и апплеты|Panels & applets|panel||!gnome-extensions-app|xfce4-panel -p|mate-control-center
+3|effects|Эффекты рабочего стола|Desktop effects|effects|kwineffects|!gnome-extensions-app|xfwm4-tweaks-settings|mate-window-properties
+3|workspaces|Рабочие области|Workspaces|workspaces|kwindesktop|multitasking|xfwm4-workspace-settings|mate-window-properties
+3|windows|Оформление и поведение окон|Window behavior|windows|kwinoptions|multitasking|xfwm4-settings|mate-window-properties
+3|lock|Блокировка экрана|Lock screen|screensaver|screenlocker|privacy|xfce4-screensaver-preferences|mate-screensaver-preferences
+4|defaultapps|Приложения по умолчанию|Default applications|default|componentchooser|apps|exo-preferred-applications|mate-default-applications-properties
+4|startupapps|Автозапуск|Startup applications|startup|autostart|!gnome-tweaks|xfce4-session-settings|mate-session-properties
+4|appsfeatures|Установка приложений|Software manager|!mintinstall|!plasma-discover|!gnome-software|mintinstall|mintinstall
+5|users|Пользователи|Users|users|users|system users|users-admin|users-admin
+5|accounts|Сетевые учётные записи|Online accounts|online-accounts|kaccounts|online-accounts|gnome-online-accounts-gtk|gnome-online-accounts-gtk
+6|dateandtime|Дата и время|Date & time|calendar|clock|system datetime|time-admin|time-admin
+6|regionlanguage|Язык и регион|Region & language|!mintlocale|regionandlang|system region|mintlocale|mintlocale
+6|typing|Раскладка и ввод текста|Layout & typing|keyboard|keyboard|keyboard|xfce4-keyboard-settings|mate-keyboard-properties
+7|shortcuts|Сочетания клавиш|Keyboard shortcuts|keyboard|keys|keyboard|xfce4-keyboard-settings|mate-keybinding-properties
+7|extensions|Расширения|Extensions|extensions|kwinscripts|!gnome-extensions-app|xfce4-settings-manager|mate-control-center
+8|easeofaccess|Специальные возможности|Accessibility|universal-access|access|accessibility|xfce4-accessibility-settings|mate-at-properties
+8|easeofaccess-mousepointer|Указатель мыши|Mouse pointer|mouse|cursortheme|mouse|xfce4-mouse-settings|mate-mouse-properties
+9|privacy|Конфиденциальность|Privacy|privacy|recentFiles|privacy|xfce4-session-settings|mate-control-center
+9|security|Межсетевой экран|Firewall|!gufw|firewall|privacy|gufw|gufw
+10|windowsupdate|Обновления системы|Software updates|!mintupdate|!plasma-discover --mode Update|!gnome-software --mode=updates|mintupdate|mintupdate
+10|drivers|Драйверы устройств|Device drivers|!driver-manager|!kinfocenter|system info-overview|driver-manager|driver-manager

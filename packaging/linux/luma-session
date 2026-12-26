@@ -1,0 +1,32 @@
+#!/bin/sh
+# Selected explicitly by the display manager. Never replace a running WM.
+set -eu
+if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && [ "${1:-}" != '--bus' ]; then
+    exec dbus-run-session -- "$0" --bus "$@"
+fi
+if [ "${1:-}" = '--bus' ]; then shift; fi
+export LUMA_SESSION=1 XDG_CURRENT_DESKTOP=Luma XDG_SESSION_DESKTOP=luma
+data=/usr/share/luma-shell
+if command -v xdg-user-dirs-update >/dev/null 2>&1; then xdg-user-dirs-update; fi
+if [ "${1:-}" = 'wayland' ]; then
+    export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=Luma:sway
+    exec sway --config "$data/sway.conf"
+fi
+export XDG_SESSION_TYPE=x11 GDK_BACKEND=x11
+unset WAYLAND_DISPLAY
+if command -v dbus-update-activation-environment >/dev/null 2>&1; then
+    dbus-update-activation-environment DISPLAY XAUTHORITY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE || :
+fi
+openbox --config-file "$data/openbox.xml" --sm-disable &
+wm=$!
+picom --config "$data/picom.conf" &
+compositor=$!
+cleanup() {
+    kill "$compositor" "$wm" 2>/dev/null || :
+    wait "$compositor" "$wm" 2>/dev/null || :
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+# Run only the desktop helpers which are available on this distribution.
+"$data/helpers" &
+luma-shell --session

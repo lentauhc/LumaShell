@@ -1,6 +1,11 @@
+#[cfg(not(windows))]
+fn main() {}
+
+#[cfg(windows)]
 use std::{env, fs, path::PathBuf};
 
 // An application icon assembled at build time without an extra runtime asset.
+#[cfg(windows)]
 fn application_icon() -> Vec<u8> {
     let sizes = [16usize, 32, 48, 64, 128, 256];
     let mut output = vec![0, 0, 1, 0, sizes.len() as u8, 0];
@@ -60,7 +65,11 @@ fn application_icon() -> Vec<u8> {
     output.extend_from_slice(&images);
     output
 }
+#[cfg(windows)]
 fn main() {
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
+    }
     println!("cargo:rerun-if-changed=build.rs");
     let icon = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("luma.ico");
     fs::write(&icon, application_icon()).unwrap();

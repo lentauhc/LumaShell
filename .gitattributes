@@ -1,0 +1,7 @@
+packaging/linux/** text eol=lf
+plugins/linux/** text eol=lf
+src/linux/*.rs text eol=lf
+LINUX.md text eol=lf
+LINUX-NOTICES.txt text eol=lf
+assets/linux-settings.txt text eol=lf
+assets/LUCIDE-LICENSE text eol=lf

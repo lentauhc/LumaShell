@@ -1,6 +1,8 @@
 use crate::{data::*, files::*, geom::*, model::*, tools::*};
+#[cfg(windows)]
+use std::path::Path;
 use std::{
-    path::{Path, PathBuf},
+    path::PathBuf,
     time::{Duration, Instant},
 };
 impl State {
@@ -1197,6 +1199,12 @@ impl State {
             self.quick(file);
         } else {
             self.dismiss();
+            #[cfg(target_os = "linux")]
+            if file.path.to_str().is_none() {
+                use gio::prelude::FileExt;
+                self.open(gio::File::for_path(&file.path).uri().to_string());
+                return;
+            }
             self.open(file.path.to_string_lossy().into_owned());
         }
     }
@@ -1426,6 +1434,13 @@ impl State {
                 self.mark();
             }
             F::Explorer => {
+                #[cfg(target_os = "linux")]
+                let path = if self.on_desktop {
+                    self.desktop.path.clone()
+                } else {
+                    self.folder_for(app).path.clone()
+                };
+                #[cfg(windows)]
                 let path = self.folder_for(app).path.clone();
                 if path.is_absolute() {
                     if self.shell {
@@ -1576,7 +1591,11 @@ impl State {
         }
         match self.work.editor.focus {
             Some(Field::Address) => {
+                #[cfg(windows)]
                 let path = PathBuf::from(self.work.addr.trim().trim_matches('"'));
+                #[cfg(target_os = "linux")]
+                let path = crate::finder::resolve_location(&self.finder.path, &self.work.addr)
+                    .unwrap_or_default();
                 if path.is_absolute() {
                     self.work.editor = Editor::default();
                     self.read(Finder, path, true);
@@ -1631,6 +1650,15 @@ impl State {
         }
     }
 }
+#[cfg(target_os = "linux")]
+pub(crate) fn valid_folder(value: &str) -> bool {
+    !matches!(value.trim(), "" | "." | "..")
+        && value.len() <= 255
+        && !value.contains('/')
+        && !value.chars().any(char::is_control)
+}
+
+#[cfg(windows)]
 pub(crate) fn valid_folder(value: &str) -> bool {
     let trimmed = value.trim();
     !trimmed.is_empty()

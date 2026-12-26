@@ -4,22 +4,34 @@ mod app_icon;
 mod assets;
 mod data;
 mod desktop;
+#[cfg_attr(target_os = "linux", path = "linux/fileops.rs")]
 mod fileops;
 mod files;
 mod finder;
 mod geom;
+#[cfg_attr(target_os = "linux", path = "linux/host.rs")]
 mod host;
 mod input;
+#[cfg_attr(target_os = "linux", path = "linux/media.rs")]
 mod media;
 mod model;
+#[cfg_attr(target_os = "linux", path = "linux/paint.rs")]
 mod paint;
+#[cfg_attr(target_os = "linux", path = "linux/platform.rs")]
 mod platform;
+#[cfg_attr(target_os = "linux", path = "linux/settings_db.rs")]
 mod settings_db;
 mod showcase;
 mod tools;
 mod ui;
+#[cfg_attr(target_os = "linux", path = "linux/wallpaper.rs")]
 mod wallpaper;
+#[cfg(windows)]
 use std::path::PathBuf;
+#[cfg(target_os = "linux")]
+#[path = "linux/keys.rs"]
+mod keys;
+#[cfg(windows)]
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let _com = platform::Apartment::new()?;
     let args: Vec<_> = std::env::args_os().skip(1).collect();
@@ -51,6 +63,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         _ => host::session::run(arg("--shell-check"), arg("--folder")),
     }
 }
+#[cfg(windows)]
 fn main() {
     if let Err(err) = run() {
         eprintln!("{err}");
@@ -64,6 +77,13 @@ fn main() {
                 MessageBoxW(None, &text, w!("Luma Shell"), MB_OK | MB_ICONERROR);
             }
         }
+        std::process::exit(1);
+    }
+}
+#[cfg(target_os = "linux")]
+fn main() {
+    if let Err(e) = host::run() {
+        eprintln!("Luma Shell — {e}");
         std::process::exit(1);
     }
 }

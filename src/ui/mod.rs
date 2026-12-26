@@ -523,22 +523,10 @@ impl Ui<'_> {
         let mut caret = pt(0., 0.);
         let mut ht = sz * 1.31;
         if active {
-            let units = value[..value.floor_char_boundary(e.caret.min(value.len()))]
-                .encode_utf16()
-                .count() as u32;
-            let mut info =
-                ::windows::Win32::Graphics::DirectWrite::DWRITE_HIT_TEST_METRICS::default();
-            unsafe {
-                let _ = run.layout.HitTestTextPosition(
-                    units,
-                    false,
-                    &mut caret.x,
-                    &mut caret.y,
-                    &mut info,
-                );
-            }
-            if info.height > 0. {
-                ht = info.height;
+            let info = run.caret(value, e.caret);
+            caret = pt(info.x, info.y);
+            if info.h > 0. {
+                ht = info.h;
             }
             if !wrap {
                 pos.x -= (caret.x - b.w + 3.).max(0.);
@@ -562,23 +550,8 @@ impl Ui<'_> {
                 );
             }
             if active && e.caret != e.anchor && e.range().end <= value.len() {
-                let sel = e.range();
-                let start = value[..sel.start].encode_utf16().count() as u32;
-                let count = value[sel].encode_utf16().count() as u32;
-                let mut data = vec![Default::default(); 128];
-                let mut actual = 0;
-                unsafe {
-                    let _ = run.layout.HitTestTextRange(
-                        start,
-                        count,
-                        pos.x,
-                        pos.y,
-                        Some(&mut data),
-                        &mut actual,
-                    );
-                }
-                for t in data.into_iter().take(actual as usize) {
-                    c.rect(r(t.left, t.top, t.width, t.height), self.p.tint.a(0.31));
+                for area in run.selection(value, e.range(), pos) {
+                    c.rect(area, self.p.tint.a(0.31));
                 }
             }
             if !value.is_empty() {
@@ -587,7 +560,7 @@ impl Ui<'_> {
             if active {
                 let on = (s.blink.elapsed().as_millis() / 530).is_multiple_of(2);
                 let bar = r(pos.x + caret.x, pos.y + caret.y + 1., 1.65, ht - 2.);
-                if s.shell && f == Field::Query && s.panel == Panel::Launchpad {
+                if cfg!(windows) && s.shell && f == Field::Query && s.panel == Panel::Launchpad {
                     let k = s.scale;
                     let pixels = r(bar.x * k, bar.y * k, bar.w * k, bar.h * k);
                     c.search_caret.set(Some((pixels, self.p.tint, on)));
@@ -602,7 +575,18 @@ pub use clients::draw_strokes;
 use windows::sidebar;
 
 /// Draw just the interactive strip in a separate per-pixel-alpha window.
+#[cfg(windows)]
 pub fn edge(s: &State, c: &Canvas, art: &Art, top: bool, origin: Point) -> Vec<Hit> {
+    edge_scaled(s, c, art, top, origin, s.scale)
+}
+pub fn edge_scaled(
+    s: &State,
+    c: &Canvas,
+    art: &Art,
+    top: bool,
+    origin: Point,
+    scale: f32,
+) -> Vec<Hit> {
     let u = Ui {
         s,
         c,
@@ -614,7 +598,7 @@ pub fn edge(s: &State, c: &Canvas, art: &Art, top: bool, origin: Point) -> Vec<H
         clip: Cell::new(s.screen),
         drawing: Default::default(),
     };
-    c.begin_frame(s.scale);
+    c.begin_frame(scale);
     c.clear_alpha();
     c.transform(1., origin, pt(0., 0.));
     if top {

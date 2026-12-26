@@ -583,8 +583,11 @@ impl Rows<'_, '_> {
             ),
             (
                 u.t(
-                    "Показывать открытые окна Windows",
-                    "Show running Windows tasks",
+                    system_text(
+                        "Показывать открытые окна Windows",
+                        "Показывать открытые окна Linux",
+                    ),
+                    system_text("Show running Windows tasks", "Show running Linux tasks"),
                 ),
                 Toggle::Recent,
                 f.recent,
@@ -596,7 +599,10 @@ impl Rows<'_, '_> {
             ),
         ]);
         if !u.s.shell {
-            self.section(u.t("Поверх программ Windows", "Over Windows apps"));
+            self.section(u.t(
+                system_text("Поверх программ Windows", "Поверх программ Linux"),
+                system_text("Over Windows apps", "Over Linux apps"),
+            ));
             self.toggles(&[
                 (
                     u.t("Панели у края экрана", "Reveal bars at screen edges"),
@@ -606,7 +612,10 @@ impl Rows<'_, '_> {
                 (
                     u.t(
                         "Вызывать Luma из других приложений",
-                        "Use Luma shortcuts in Windows",
+                        system_text(
+                            "Use Luma shortcuts in Windows",
+                            "Use Luma shortcuts in Linux",
+                        ),
                     ),
                     Toggle::Global,
                     f.hotkeys,
@@ -615,7 +624,13 @@ impl Rows<'_, '_> {
             self.note(u.t("Когда Luma открыта на весь экран, задержите указатель у верхнего края или со стороны Dock. Отведите его, чтобы спрятать панель. Ctrl + Alt + Пробел открывает Spotlight, Ctrl + Alt + D возвращает Luma.","While Luma is in full screen, rest the pointer against the top edge or Dock edge. Move away to hide. Ctrl + Alt + Space opens Spotlight, Ctrl + Alt + D returns to Luma."));
         } else {
             self.toggles(&[(
-                u.t("Синхронизировать закрепления Windows", "Sync Windows pins"),
+                u.t(
+                    system_text(
+                        "Синхронизировать закрепления Windows",
+                        "Синхронизировать избранное",
+                    ),
+                    system_text("Sync Windows pins", "Sync desktop favorites"),
+                ),
                 Toggle::SyncPins,
                 f.sync_pins,
             )]);
@@ -623,7 +638,10 @@ impl Rows<'_, '_> {
             self.action(
                 b,
                 0,
-                u.t("Восстановить порядок Windows", "Restore Windows pin order"),
+                u.t(
+                    system_text("Восстановить порядок Windows", "Вернуть избранное"),
+                    system_text("Restore Windows pin order", "Restore desktop favorites"),
+                ),
                 "",
                 Act::ImportPins,
             );
@@ -647,8 +665,11 @@ impl Rows<'_, '_> {
                 b,
                 0,
                 u.t(
-                    "Вернуть расположение из Windows",
-                    "Restore Windows icon layout",
+                    system_text(
+                        "Вернуть расположение из Windows",
+                        "Импортировать расположение значков",
+                    ),
+                    system_text("Restore Windows icon layout", "Import desktop icon layout"),
                 ),
                 "",
                 Act::ImportDesktop,
@@ -700,8 +721,14 @@ impl Rows<'_, '_> {
                         "\u{e91c}",
                         0x347ef0,
                         t(
-                            "Трей Windows в меню «•••» верхней панели.",
-                            "Windows tray in the ••• menu on the menu bar.",
+                            system_text(
+                                "Трей Windows в меню «•••» верхней панели.",
+                                "Индикаторы приложений в меню «•••» верхней панели.",
+                            ),
+                            system_text(
+                                "Windows tray in the ••• menu on the menu bar.",
+                                "Show StatusNotifier items in the ••• menu.",
+                            ),
                         ),
                     ),
                     (
@@ -727,8 +754,14 @@ impl Rows<'_, '_> {
                         "\u{e7c9}",
                         0x14ad88,
                         t(
-                            "Окна Luma и приложений Windows пружинят при перетаскивании.",
-                            "Luma and Windows apps flex and spring back as you drag them.",
+                            system_text(
+                                "Окна Luma и приложений Windows пружинят при перетаскивании.",
+                                "Для окон Luma в X11 и совместимых приложений в KWin.",
+                            ),
+                            system_text(
+                                "Luma and Windows apps flex and spring back as you drag them.",
+                                "Flex Luma windows on X11 and supported apps under KWin.",
+                            ),
                         ),
                     ),
                     (
@@ -921,7 +954,13 @@ impl Rows<'_, '_> {
                     ),
                     (
                         if s.shell {
-                            t("Открывать Luma при входе в Windows", "Open Luma at sign-in")
+                            t(
+                                system_text(
+                                    "Открывать Luma при входе в Windows",
+                                    "Открывать Luma при входе в Linux",
+                                ),
+                                "Open Luma at sign-in",
+                            )
                         } else {
                             t("Начинать в полноэкранном режиме", "Start in full screen")
                         },
@@ -1025,7 +1064,13 @@ impl Rows<'_, '_> {
                     ),
                     (
                         if s.shell {
-                            t("Открывать Luma при входе в Windows", "Open Luma at sign-in")
+                            t(
+                                system_text(
+                                    "Открывать Luma при входе в Windows",
+                                    "Открывать Luma при входе в Linux",
+                                ),
+                                "Open Luma at sign-in",
+                            )
                         } else {
                             t("Открывать Luma на весь экран", "Open Luma in full screen")
                         },
@@ -1042,14 +1087,20 @@ impl Rows<'_, '_> {
                 self.action(
                     b,
                     1,
-                    t("Системные параметры Windows", "Windows Settings"),
+                    t(
+                        system_text("Системные параметры Windows", "Системные параметры Linux"),
+                        system_text("Windows Settings", "Linux Settings"),
+                    ),
                     "",
                     Act::Open("ms-settings:"),
                 );
                 self.action(
                     b,
                     2,
-                    t("Обновление Windows", "Windows Update"),
+                    t(
+                        system_text("Обновление Windows", "Обновление Linux"),
+                        system_text("Windows Update", "Linux Update"),
+                    ),
                     "",
                     Act::Open("ms-settings:windowsupdate"),
                 );
@@ -1203,14 +1254,23 @@ impl Rows<'_, '_> {
                 self.action(
                     b,
                     0,
-                    t("Параметры дисплея Windows", "Windows display settings"),
+                    t(
+                        system_text("Параметры дисплея Windows", "Параметры дисплея Linux"),
+                        system_text("Windows display settings", "Linux display settings"),
+                    ),
                     "",
                     Act::Open("ms-settings:display"),
                 );
                 self.action(
                     b,
                     1,
-                    t("Специальные возможности Windows", "Windows accessibility"),
+                    t(
+                        system_text(
+                            "Специальные возможности Windows",
+                            "Специальные возможности Linux",
+                        ),
+                        system_text("Windows accessibility", "Linux accessibility"),
+                    ),
                     "",
                     Act::Open("ms-settings:easeofaccess"),
                 );
@@ -1239,22 +1299,28 @@ impl Rows<'_, '_> {
                     Act::Mute,
                 );
                 self.note(t(
-                    "Ползунок регулирует громкость текущего устройства вывода Windows.",
-                    "The slider controls your current Windows output device.",
+                    system_text(
+                        "Ползунок регулирует громкость текущего устройства вывода Windows.",
+                        "Ползунок регулирует громкость текущего устройства вывода Linux.",
+                    ),
+                    system_text(
+                        "The slider controls your current Windows output device.",
+                        "The slider controls your current Linux output device.",
+                    ),
                 ));
                 let b = self.group(2);
                 self.action(
                     b,
                     0,
                     t("Устройства ввода и вывода", "Input and output devices"),
-                    "Windows",
+                    system_text("Windows", "Linux"),
                     Act::Open("ms-settings:sound"),
                 );
                 self.action(
                     b,
                     1,
                     t("Микшер громкости", "Volume mixer"),
-                    "Windows",
+                    system_text("Windows", "Linux"),
                     Act::Open("ms-settings:apps-volume"),
                 );
                 let b = self.group(1);
@@ -1275,8 +1341,11 @@ impl Rows<'_, '_> {
                     }
                 } else {
                     t(
-                        "Устройства Bluetooth в Windows",
-                        "Windows Bluetooth devices",
+                        system_text(
+                            "Устройства Bluetooth в Windows",
+                            "Устройства Bluetooth в Linux",
+                        ),
+                        system_text("Windows Bluetooth devices", "Linux Bluetooth devices"),
                     )
                 };
                 c.ctr(desc, b.row(116., 30.), 14., p.sub);
@@ -1286,7 +1355,7 @@ impl Rows<'_, '_> {
                         b,
                         0,
                         t("Сети Wi-Fi", "Wi-Fi networks"),
-                        "Windows",
+                        system_text("Windows", "Linux"),
                         Act::Open("ms-settings:network-wifi"),
                     );
                     self.action(
@@ -1313,7 +1382,7 @@ impl Rows<'_, '_> {
                         b,
                         0,
                         t("Подключение устройств", "Pair devices"),
-                        "Windows",
+                        system_text("Windows", "Linux"),
                         Act::Open("ms-settings:bluetooth"),
                     );
                     self.action(
@@ -1345,7 +1414,7 @@ impl Rows<'_, '_> {
                         f.hints,
                     ),
                 ]);
-                self.note(t("Фокусирование скрывает всплывающие напоминания Luma. Уведомления других программ управляются в Windows.","Focus hides reminders in Luma. Notifications from other apps are controlled in Windows."));
+                self.note(t(system_text("Фокусирование скрывает всплывающие напоминания Luma. Уведомления других программ управляются в Windows.", "Фокусирование скрывает всплывающие напоминания Luma. Уведомления других программ управляются в Linux."),system_text("Focus hides reminders in Luma. Notifications from other apps are controlled in Windows.", "Focus hides reminders in Luma. Notifications from other apps are controlled in Linux.")));
                 let b = self.group(3);
                 self.action(
                     b,
@@ -1357,14 +1426,20 @@ impl Rows<'_, '_> {
                 self.action(
                     b,
                     1,
-                    t("Уведомления Windows", "Windows notifications"),
+                    t(
+                        system_text("Уведомления Windows", "Уведомления Linux"),
+                        system_text("Windows notifications", "Linux notifications"),
+                    ),
                     "",
                     Act::Open("ms-settings:notifications"),
                 );
                 self.action(
                     b,
                     2,
-                    t("Фокусировка Windows", "Windows focus"),
+                    t(
+                        system_text("Фокусировка Windows", "Фокусировка Linux"),
+                        system_text("Windows focus", "Linux focus"),
+                    ),
                     "",
                     Act::Open("ms-settings:quiethours"),
                 );
@@ -1375,7 +1450,10 @@ impl Rows<'_, '_> {
                     return;
                 }
                 self.toggles(&[(
-                    t("Сочетания в других приложениях", "Use shortcuts in Windows"),
+                    t(
+                        "Сочетания в других приложениях",
+                        system_text("Use shortcuts in Windows", "Use shortcuts in Linux"),
+                    ),
                     Toggle::Global,
                     f.hotkeys,
                 )]);
@@ -1402,7 +1480,7 @@ impl Rows<'_, '_> {
                     b,
                     0,
                     t("Язык и ввод", "Language & typing"),
-                    "Windows",
+                    system_text("Windows", "Linux"),
                     Act::Open("ms-settings:typing"),
                 );
             }
@@ -1432,14 +1510,20 @@ impl Rows<'_, '_> {
                 self.action(
                     b,
                     0,
-                    t("Конфиденциальность Windows", "Windows privacy"),
+                    t(
+                        system_text("Конфиденциальность Windows", "Конфиденциальность Linux"),
+                        system_text("Windows privacy", "Linux privacy"),
+                    ),
                     "",
                     Act::Open("ms-settings:privacy"),
                 );
                 self.action(
                     b,
                     1,
-                    t("Безопасность Windows", "Windows Security"),
+                    t(
+                        system_text("Безопасность Windows", "Безопасность Linux"),
+                        system_text("Windows Security", "Linux Security"),
+                    ),
                     "",
                     Act::Open("windowsdefender:"),
                 );
@@ -1464,7 +1548,7 @@ impl Rows<'_, '_> {
                     b,
                     2,
                     t("Приложения по умолчанию", "Default apps"),
-                    "Windows",
+                    system_text("Windows", "Linux"),
                     Act::Open("ms-settings:defaultapps"),
                 );
                 self.section(t("Назначение значков", "Icon assignments"));
@@ -1546,7 +1630,7 @@ impl Rows<'_, '_> {
                         b,
                         2,
                         t("Управление хранилищем", "Manage storage"),
-                        "Windows",
+                        system_text("Windows", "Linux"),
                         Act::Open("ms-settings:storagesense"),
                     );
                 } else {
@@ -1567,7 +1651,7 @@ impl Rows<'_, '_> {
                         b,
                         0,
                         t("Питание и батарея", "Power & battery"),
-                        "Windows",
+                        system_text("Windows", "Linux"),
                         Act::Open("ms-settings:powersleep"),
                     );
                 }
@@ -1614,7 +1698,7 @@ impl Rows<'_, '_> {
                     b,
                     1,
                     t("Часовой пояс и время", "Time zone and clock"),
-                    "Windows",
+                    system_text("Windows", "Linux"),
                     Act::Open("ms-settings:dateandtime"),
                 );
             }
@@ -1679,33 +1763,66 @@ impl Rows<'_, '_> {
         u.c.txt(&detail, b.sub(122., 40., b.w - 138., 25.), 13., u.p.sub);
         self.toggles(&[
             (
-                t("Запускать при входе в Windows", "Start at sign-in"),
+                t(
+                    system_text(
+                        "Запускать при входе в Windows",
+                        "Запускать при входе в Linux",
+                    ),
+                    "Start at sign-in",
+                ),
                 Toggle::Login,
                 s.auto_start,
             ),
             (
                 t(
-                    "Заменять панель задач на Dock",
-                    "Use Dock instead of the Windows taskbar",
+                    system_text(
+                        "Заменять панель задач на Dock",
+                        "Оставлять место для панелей",
+                    ),
+                    system_text(
+                        "Use Dock instead of the Windows taskbar",
+                        "Reserve screen space for the bars",
+                    ),
                 ),
                 Toggle::Bars,
                 s.pref.bars,
             ),
             (
                 t(
-                    "Открывать приложения клавишей Win",
-                    "Use the Windows key for Launchpad",
+                    system_text(
+                        "Открывать приложения клавишей Win",
+                        "Сочетания Luma с Super",
+                    ),
+                    system_text(
+                        "Use the Windows key for Launchpad",
+                        "Luma shortcuts with Super",
+                    ),
                 ),
                 Toggle::StartKeys,
                 s.pref.start_keys,
             ),
             (
-                t("Открывать папки в Finder", "Open folders in Finder"),
+                t(
+                    system_text(
+                        "Открывать папки в Finder",
+                        "Открывать папки в Finder в сеансе Luma",
+                    ),
+                    system_text(
+                        "Open folders in Finder",
+                        "Use Finder for folders in a Luma session",
+                    ),
+                ),
                 Toggle::FolderRouting,
                 s.pref.route_folders,
             ),
             (
-                t("Синхронизировать закрепления Windows", "Sync Windows pins"),
+                t(
+                    system_text(
+                        "Синхронизировать закрепления Windows",
+                        "Синхронизировать избранное",
+                    ),
+                    system_text("Sync Windows pins", "Sync desktop favorites"),
+                ),
                 Toggle::SyncPins,
                 s.pref.sync_pins,
             ),
@@ -1714,8 +1831,11 @@ impl Rows<'_, '_> {
         self.action(
             b,
             0,
-            t("Все параметры Windows", "All Windows settings"),
-            "Win + I",
+            t(
+                system_text("Все параметры Windows", "Все параметры Linux"),
+                system_text("All Windows settings", "All Linux settings"),
+            ),
+            system_text("Win + I", "Super + I"),
             Act::Page(Page::System),
         );
         self.action(
@@ -1749,28 +1869,43 @@ impl Rows<'_, '_> {
         self.action(
             b,
             0,
-            t("Вернуться в Windows", "Return to Windows"),
-            "Ctrl + Alt + Backspace",
+            t(
+                system_text("Вернуться в Windows", "Завершить Luma"),
+                system_text("Return to Windows", "Quit Luma"),
+            ),
+            system_text("Ctrl + Alt + Backspace", "Ctrl + Alt + Shift + Esc"),
             Act::Quit,
         );
-        self.note(t("При выходе Luma освободит сочетания клавиш и вернёт панель задач. Чтобы не запускать оболочку после перезагрузки, отключите запуск при входе.","Quitting releases the shortcuts and restores the taskbar. Disable Start at sign-in to stop automatic launch after restarting Windows."));
+        self.note(t(system_text("При выходе Luma освободит сочетания клавиш и вернёт панель задач. Чтобы не запускать оболочку после перезагрузки, отключите запуск при входе.", "Для полной замены панелей выберите сеанс Luma при входе в систему. В других окружениях часть сочетаний может быть занята."),system_text("Quitting releases the shortcuts and restores the taskbar. Disable Start at sign-in to stop automatic launch after restarting Windows.", "Choose the Luma session at sign-in for a complete desktop. Other environments may reserve some shortcuts.")));
     }
     fn hotkeys(&mut self) {
         let u = self.u;
         let t = |a, b| u.t(a, b);
         self.toggles(&[(
-            t("Сочетания с клавишей Windows", "Use Windows key shortcuts"),
+            t(
+                system_text("Сочетания с клавишей Windows", "Сочетания с клавишей Super"),
+                system_text("Use Windows key shortcuts", "Use Super shortcuts"),
+            ),
             Toggle::StartKeys,
             u.s.pref.start_keys,
         )]);
         let rows = [
-            (t("Приложения", "Launchpad"), "Win  /  Ctrl + Esc"),
-            ("Finder", "Win + E"),
-            (t("Системные настройки", "System Settings"), "Win + I"),
-            ("Spotlight", "Win + S"),
             (
-                t("Вернуться в Windows", "Return to Windows"),
-                "Ctrl + Alt + Backspace",
+                t("Приложения", "Launchpad"),
+                system_text("Win  /  Ctrl + Esc", "Super / Ctrl + Esc"),
+            ),
+            ("Finder", system_text("Win + E", "Super + E")),
+            (
+                t("Системные настройки", "System Settings"),
+                system_text("Win + I", "Super + I"),
+            ),
+            ("Spotlight", system_text("Win + S", "Super + S")),
+            (
+                t(
+                    system_text("Вернуться в Windows", "Завершить Luma"),
+                    system_text("Return to Windows", "Quit Luma"),
+                ),
+                system_text("Ctrl + Alt + Backspace", "Ctrl + Alt + Shift + Esc"),
             ),
         ];
         let b = self.group(rows.len());
@@ -1840,8 +1975,14 @@ impl Rows<'_, '_> {
             }
         }
         self.note(t(
-            "Изменения действуют во всех программах Windows после отпускания ползунка.",
-            "Changes take effect across Windows when you release the slider.",
+            system_text(
+                "Изменения действуют во всех программах Windows после отпускания ползунка.",
+                "Изменения действуют во всех программах Linux после отпускания ползунка.",
+            ),
+            system_text(
+                "Changes take effect across Windows when you release the slider.",
+                "Changes take effect across Linux when you release the slider.",
+            ),
         ));
         let b = self.group(4);
         self.action(
@@ -1893,7 +2034,10 @@ impl Rows<'_, '_> {
                 s.catalog.pages.len(),
                 u.t("страниц", "pages"),
                 count,
-                u.t("подсказок Windows", "Windows search entries")
+                u.t(
+                    system_text("подсказок Windows", "подсказок Linux"),
+                    system_text("Windows search entries", "Linux search entries")
+                )
             )
         } else {
             u.t(
@@ -1943,13 +2087,25 @@ impl Rows<'_, '_> {
         self.action(
             b,
             0,
-            u.t("Открыть штатные параметры Windows", "Open Windows Settings"),
+            u.t(
+                system_text(
+                    "Открыть штатные параметры Windows",
+                    "Открыть штатные параметры Linux",
+                ),
+                system_text("Open Windows Settings", "Open Linux Settings"),
+            ),
             "",
             Act::Open("ms-settings:"),
         );
         self.note(u.t(
-            "Доступность отдельных страниц зависит от устройства и версии Windows.",
-            "Some pages depend on your hardware and Windows edition.",
+            system_text(
+                "Доступность отдельных страниц зависит от устройства и версии Windows.",
+                "Для некоторых разделов нужен диспетчер настроек вашего окружения.",
+            ),
+            system_text(
+                "Some pages depend on your hardware and Windows edition.",
+                "Some pages require your desktop's settings manager.",
+            ),
         ));
     }
     fn category(&mut self, section: usize) {
@@ -2058,7 +2214,10 @@ impl Rows<'_, '_> {
         self.action(
             b,
             0,
-            u.t("Открыть страницу в Windows", "Open page in Windows"),
+            u.t(
+                system_text("Открыть страницу в Windows", "Открыть страницу в Linux"),
+                system_text("Open page in Windows", "Open page in Linux"),
+            ),
             "↗",
             Act::WindowsPage(idx),
         );
@@ -2080,8 +2239,14 @@ impl Rows<'_, '_> {
             }
         }
         self.note(u.t(
-            "Windows может скрывать параметры, которые недоступны для этого устройства.",
-            "Windows may hide settings unavailable on this device.",
+            system_text(
+                "Windows может скрывать параметры, которые недоступны для этого устройства.",
+                "Доступные параметры зависят от окружения рабочего стола.",
+            ),
+            system_text(
+                "Windows may hide settings unavailable on this device.",
+                "Available settings depend on the current desktop environment.",
+            ),
         ));
     }
     fn system_search(&mut self, q: &str) {
@@ -2090,8 +2255,14 @@ impl Rows<'_, '_> {
         let results = s.catalog.search(q);
         if results.is_empty() {
             self.note(u.t(
-                "Совпадений в Windows нет. Проверьте разделы Luma слева.",
-                "No Windows matches. Check the Luma sections on the left.",
+                system_text(
+                    "Совпадений в Windows нет. Проверьте разделы Luma слева.",
+                    "Совпадений в Linux нет. Проверьте разделы Luma слева.",
+                ),
+                system_text(
+                    "No Windows matches. Check the Luma sections on the left.",
+                    "No Linux matches. Check the Luma sections on the left.",
+                ),
             ));
             return;
         }

@@ -91,6 +91,7 @@ pub fn previous(s: &str, i: usize) -> usize {
 pub fn next(s: &str, i: usize) -> usize {
     s.ceil_char_boundary((i + 1).min(s.len()))
 }
+#[cfg(any(windows, test))]
 pub fn utf8pos(s: &str, utf16: u32) -> usize {
     let mut units = 0;
     for (i, c) in s.char_indices() {

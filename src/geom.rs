@@ -1,5 +1,7 @@
 //! All UI coordinates are logical pixels.  The final scale belongs to the render target.
+#[cfg(windows)]
 use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_COLOR_F};
+#[cfg(windows)]
 use windows_numerics::Vector2;
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Point {
@@ -10,6 +12,7 @@ pub const fn pt(x: f32, y: f32) -> Point {
     Point { x, y }
 }
 impl Point {
+    #[cfg(windows)]
     pub fn v(self) -> Vector2 {
         Vector2 {
             X: self.x,
@@ -47,6 +50,7 @@ impl Rect {
     pub fn bot(self) -> f32 {
         self.y + self.h
     }
+    #[cfg(windows)]
     pub fn native(self) -> D2D_RECT_F {
         D2D_RECT_F {
             left: self.x,
@@ -125,6 +129,7 @@ impl Color {
     pub const fn a(self, alpha: f32) -> Self {
         Self(self.0, self.1 * alpha)
     }
+    #[cfg(windows)]
     pub fn native(self) -> D2D1_COLOR_F {
         D2D1_COLOR_F {
             r: ((self.0 >> 16) & 255) as f32 / 255.,

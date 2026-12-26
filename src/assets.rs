@@ -1,7 +1,10 @@
 //! Textures and CPU-side copies. The supplied PNG is the atlas, not a screenshot
 //! displayed under the controls. Every icon and surface is composited separately.
 use crate::{geom::*, paint::*};
+#[cfg(target_os = "linux")]
+use std::io::Result;
 use std::{collections::HashMap, path::Path};
+#[cfg(windows)]
 use windows::{
     Win32::{
         Foundation::{E_INVALIDARG, GENERIC_READ},
@@ -30,6 +33,7 @@ impl Pixels {
         }
         Self { w, h, bgra }
     }
+    #[cfg(windows)]
     fn preview(&self) -> Self {
         // Settings shows the wallpaper inside small cards. Never duplicate
         // the desktop's full 4K texture in that window or its animation.
@@ -62,6 +66,9 @@ impl Pixels {
     }
 }
 
+#[cfg(target_os = "linux")]
+pub use crate::platform::load_photo;
+#[cfg(windows)]
 pub fn load_photo(path: &Path, max_side: u32) -> Result<Pixels> {
     unsafe {
         let fac: IWICImagingFactory =
@@ -267,6 +274,7 @@ struct Small {
 pub struct Art {
     source: std::rc::Rc<Pixels>,
     preview: std::rc::Rc<std::cell::OnceCell<Pixels>>,
+    #[cfg(windows)]
     pub photo_src: Option<(String, Pixels)>,
     small: std::rc::Rc<Small>,
     pub extra_src: std::rc::Rc<std::cell::RefCell<HashMap<String, Pixels>>>,
@@ -319,6 +327,7 @@ impl Art {
             source: small.original.clone(),
             preview: Default::default(),
             source_only,
+            #[cfg(windows)]
             photo_src: None,
             silk,
             small,
@@ -346,6 +355,7 @@ impl Art {
         }
         slot.get()
     }
+    #[cfg(windows)]
     pub fn strip(&self, c: &Canvas) -> Result<Self> {
         let icons = Default::default();
         let logo = self.small.logo.upload(c)?;
@@ -355,6 +365,7 @@ impl Art {
             source: self.source.clone(),
             preview: self.preview.clone(),
             source_only: false,
+            #[cfg(windows)]
             photo_src: None,
             small: self.small.clone(),
             extra_src: self.extra_src.clone(),
@@ -369,6 +380,7 @@ impl Art {
             wall_id: self.wall_id,
         })
     }
+    #[cfg(windows)]
     pub fn for_window(&self, c: &Canvas, full: bool, settings: bool) -> Result<Self> {
         let mut out = self.strip(c)?;
         if settings {
@@ -391,6 +403,7 @@ impl Art {
         }
         Ok(out)
     }
+    #[cfg(windows)]
     pub fn outdated(&self, host: &Art) -> bool {
         !std::rc::Rc::ptr_eq(&self.source, &host.source)
     }
@@ -420,6 +433,12 @@ impl Art {
         self.wall_id = 5;
         Ok(())
     }
+    #[cfg(target_os = "linux")]
+    pub fn update_frame(&mut self, c: &Canvas, px: &Pixels) -> Result<()> {
+        self.wall = px.upload(c)?;
+        Ok(())
+    }
+    #[cfg(windows)]
     pub fn update_frame(&mut self, c: &Canvas, px: &Pixels) -> Result<()> {
         let size = unsafe { self.wall.GetPixelSize() };
         if size.width == px.w && size.height == px.h && self.wall_id == 5 {
@@ -466,7 +485,7 @@ impl Art {
         if opacity <= 0. {
             return;
         }
-        let size = unsafe { self.frost.GetSize() };
+        let size = bitmap_size(&self.frost);
         let (x, y) = (screen.w / size.width, screen.h / size.height);
         let bounds = match fit {
             2 => screen,
@@ -490,7 +509,7 @@ impl Art {
     }
     pub fn glass(&self, c: &Canvas, screen: Rect, b: Rect, rad: f32, fill: Color, opacity: f32) {
         if opacity > 0. {
-            let size = unsafe { self.frost.GetSize() };
+            let size = bitmap_size(&self.frost);
             let k = (screen.w / size.width).max(screen.h / size.height);
             let src = r(
                 (b.x - screen.cx()) / k + size.width * 0.5,

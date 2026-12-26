@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=Luma Shell (Wayland)
+Comment=Luma desktop on Sway
+Comment[ru]=Рабочий стол Luma с Sway
+Exec=luma-session wayland
+TryExec=sway
+Type=Application

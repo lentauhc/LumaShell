@@ -20,7 +20,10 @@ impl State {
                         if s.plugins.tray_pending() {
                             t("Чтение трея…", "Reading tray…")
                         } else {
-                            t("Трей Windows недоступен", "Windows tray unavailable")
+                            t(
+                                system_text("Трей Windows недоступен", "Трей Linux недоступен"),
+                                system_text("Windows tray unavailable", "Linux tray unavailable"),
+                            )
                         },
                         "",
                         Act::None,
@@ -78,8 +81,11 @@ impl State {
                         Act::Page(Page::Shell),
                     );
                     item(
-                        t("Все параметры Windows…", "All Windows settings…"),
-                        "Win I",
+                        t(
+                            system_text("Все параметры Windows…", "Все параметры Linux…"),
+                            system_text("All Windows settings…", "All Linux settings…"),
+                        ),
+                        system_text("Win I", "Super I"),
                         Act::Page(Page::System),
                     );
                 } else {
@@ -99,9 +105,18 @@ impl State {
                     "",
                     Act::Open("ms-settings:powersleep"),
                 );
+                #[cfg(target_os = "linux")]
+                item(
+                    t("Завершение сеанса…", "Shut Down…"),
+                    "Alt F4",
+                    Act::Open("luma:power"),
+                );
                 if !s.shell {
                     item(
-                        t("Параметры Windows…", "Windows Settings…"),
+                        t(
+                            system_text("Параметры Windows…", "Параметры Linux…"),
+                            system_text("Windows Settings…", "Linux Settings…"),
+                        ),
                         "",
                         Act::Open("ms-settings:"),
                     );
@@ -109,8 +124,11 @@ impl State {
                 sep!();
                 if s.shell {
                     item(
-                        t("Вернуться в Windows", "Return to Windows"),
-                        "Ctrl Alt ⌫",
+                        t(
+                            system_text("Вернуться в Windows", "Завершить Luma"),
+                            system_text("Return to Windows", "Quit Luma"),
+                        ),
+                        system_text("Ctrl Alt ⌫", "Ctrl Alt Shift Esc"),
                         Act::Quit,
                     );
                 } else {
@@ -544,7 +562,10 @@ impl State {
                     sep!();
                 }
                 item(
-                    t("Показывать окна Windows", "Show running Windows tasks"),
+                    t(
+                        system_text("Показывать окна Windows", "Показывать окна Linux"),
+                        system_text("Show running Windows tasks", "Show running Linux tasks"),
+                    ),
                     if s.pref.recent { "✓" } else { "" },
                     Act::Toggle(Toggle::Recent),
                 );
@@ -634,7 +655,10 @@ impl State {
                         );
                         item(t("Обновить", "Refresh"), "F5", Act::File(F::Refresh));
                         item(
-                            t("Открыть в Проводнике", "Open in Explorer"),
+                            t(
+                                system_text("Открыть в Проводнике", "В файловом менеджере"),
+                                system_text("Open in Explorer", "Open in file manager"),
+                            ),
                             "",
                             Act::File(F::Explorer),
                         );
@@ -662,7 +686,10 @@ impl State {
                 }
                 item(t("Новая папка…", "New Folder…"), "", Act::File(F::New));
                 item(
-                    t("Открыть в Проводнике", "Open in Explorer"),
+                    t(
+                        system_text("Открыть в Проводнике", "В файловом менеджере"),
+                        system_text("Open in Explorer", "Open in file manager"),
+                    ),
                     "",
                     Act::File(F::Explorer),
                 );
@@ -867,7 +894,7 @@ impl Ui<'_> {
                 quick(
                     big.row(106., 52.),
                     t("Сеть", "Network"),
-                    "Windows",
+                    system_text("Windows", "Linux"),
                     "\u{e774}",
                     gray,
                     Act::Open("ms-settings:network-status"),
@@ -1118,7 +1145,7 @@ impl Ui<'_> {
         let sub = if !t.available {
             self.t("Нет активного трека", "Not playing")
         } else if t.artist.is_empty() {
-            "Windows"
+            system_text("Windows", "Linux")
         } else {
             &t.artist
         };

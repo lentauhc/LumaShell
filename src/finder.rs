@@ -2,6 +2,44 @@
 //! own histories and selection. Every scan uses a monotonic request ID.
 use crate::{data::*, fileops::*, files::*, geom::*, model::*, tools::Editor};
 use std::path::PathBuf;
+
+/// Interpret an address as a local path, never as a shell command. Keep
+/// the final component intact so Navigator history follows directory links.
+#[cfg(target_os = "linux")]
+pub(crate) fn resolve_location(base: &std::path::Path, input: &str) -> Option<PathBuf> {
+    let input = input.trim();
+    let input = input
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .unwrap_or(input);
+    if input.is_empty() || input.contains('\0') {
+        return None;
+    }
+    let path = if input.contains("://") {
+        let (path, host) = glib::filename_from_uri(input).ok()?;
+        if host.is_some_and(|h| !h.is_empty() && !h.eq_ignore_ascii_case("localhost")) {
+            return None;
+        }
+        path
+    } else if let Ok(sub) = std::path::Path::new(input).strip_prefix("~") {
+        glib::home_dir().join(sub)
+    } else {
+        base.join(input)
+    };
+    if !path.is_absolute() {
+        return None;
+    }
+    // Resolve '..' with filesystem semantics, including links. Preserve
+    // non-existent absolute paths for Finder's normal error and Back UI.
+    if path
+        .components()
+        .any(|c| c == std::path::Component::ParentDir)
+    {
+        return Some(path.canonicalize().unwrap_or(path));
+    }
+    Some(path.components().collect())
+}
+
 #[derive(Default)]
 pub struct BrowserState {
     pub tabs: Vec<Folder>,
@@ -247,6 +285,29 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_locations_and_names() {
+        let base = std::path::Path::new("/tmp");
+        assert_eq!(resolve_location(base, "~"), Some(glib::home_dir()));
+        assert_eq!(resolve_location(base, "../tmp"), Some(base.to_path_buf()));
+        assert_eq!(
+            resolve_location(base, "sub dir"),
+            Some(base.join("sub dir"))
+        );
+        assert_eq!(
+            resolve_location(base, "file:///tmp/a%20b"),
+            Some(base.join("a b"))
+        );
+        assert!(resolve_location(base, "file://other/tmp").is_none());
+        assert!(resolve_location(base, "https://example.org/").is_none());
+        assert!(crate::actions::valid_folder("CON: draft?"));
+        assert!(crate::actions::valid_folder(".hidden"));
+        for bad in ["", "   ", "..", ".", "a/b", "/tmp", "one\0two"] {
+            assert!(!crate::actions::valid_folder(bad));
+        }
+        assert!(!crate::actions::valid_folder(&"Я".repeat(128)));
+    }
     #[test]
     fn choose_multiple_visible_files() {
         let mut f = Folder::default();

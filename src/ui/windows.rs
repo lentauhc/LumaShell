@@ -190,8 +190,14 @@ impl Ui<'_> {
             self.t("Выбрано объектов —", "Selected items —"),
             s.browser.recycle.len(),
             self.t(
-                "Windows дополнительно предупредит, если объект нельзя переместить в Корзину.",
-                "Windows will prompt again if an item cannot be recycled."
+                system_text(
+                    "Windows дополнительно предупредит, если объект нельзя переместить в Корзину.",
+                    "Linux дополнительно предупредит, если объект нельзя переместить в Корзину."
+                ),
+                system_text(
+                    "Windows will prompt again if an item cannot be recycled.",
+                    "Linux will prompt again if an item cannot be recycled."
+                )
             )
         );
         let (title,body,btn,act)=match s.panel{

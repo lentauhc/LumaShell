@@ -1,3 +1,5 @@
+#[cfg(target_os = "linux")]
+use crate::keys::*;
 use crate::{
     assets::Art, data::*, files::*, geom::*, model::*, paint::Canvas, platform, showcase::fixture,
     tools::*, ui,
@@ -6,6 +8,7 @@ use std::{
     path::PathBuf,
     time::{Duration, Instant},
 };
+#[cfg(windows)]
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
 #[test]
@@ -300,16 +303,19 @@ fn calendar_event_and_timer() {
 struct Surface {
     c: Canvas,
     art: Art,
+    #[cfg(windows)]
     _apartment: platform::Apartment,
 }
 impl Surface {
     fn new(w: u32, h: u32) -> Self {
+        #[cfg(windows)]
         let apt = platform::Apartment::new().unwrap();
         let c = Canvas::new(None, w, h).unwrap();
         let art = Art::new(&c, 0, "").unwrap();
         Self {
             c,
             art,
+            #[cfg(windows)]
             _apartment: apt,
         }
     }
@@ -660,7 +666,12 @@ fn pinned_windows_program_activates_existing_task() {
         title: "Example".into(),
         app_id: String::new(),
         hwnd: 123,
-        file: r"C:\Apps\Editor.exe".into(),
+        file: if cfg!(windows) {
+            r"C:\Apps\Editor.exe"
+        } else {
+            "/usr/bin/editor"
+        }
+        .into(),
         pid: 999,
         minimized: true,
     });
@@ -705,6 +716,7 @@ fn invalid_workspace_does_not_overwrite_personal_data() {
 }
 
 #[test]
+#[cfg(windows)]
 fn pin_blob_is_not_a_source_of_executable_paths() {
     let mut blob = vec![0, 6, 0, 0, 0, b'A', 0, b'B', 0, b'C', 0, 255];
     let res = platform::pin_records(&blob);
@@ -717,7 +729,9 @@ fn pin_blob_is_not_a_source_of_executable_paths() {
     assert!(platform::pin_records(&blob).is_empty());
 }
 #[test]
+#[cfg(windows)]
 fn import_actual_pins_from_windows() {
+    #[cfg(windows)]
     let _apt = platform::Apartment::new().unwrap();
     let mut s = fixture();
     s.shell = true;
@@ -828,6 +842,7 @@ fn hidden_icons_survive_rereads_and_never_affect_finder() {
 }
 #[test]
 fn every_slider_commits_only_on_release_and_escape_discards_preview() {
+    #[cfg(windows)]
     let _apt = platform::Apartment::new().unwrap();
     let c = Canvas::new(None, 300, 60).unwrap();
     for sl in [
@@ -891,6 +906,7 @@ fn every_slider_commits_only_on_release_and_escape_discards_preview() {
 
 #[test]
 fn layer_copy_obeys_displayed_region_and_stride() {
+    #[cfg(windows)]
     let _apt = platform::Apartment::new().unwrap();
     let c = Canvas::new(None, 128, 64).unwrap();
     c.begin_frame(1.);

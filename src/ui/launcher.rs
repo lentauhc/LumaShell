@@ -54,7 +54,12 @@ impl Ui<'_> {
             self.region(x, Act::Clear(Field::Query));
         }
         let tabs = head.row(52., 30.).centered(358., 30.);
-        let labels = [t("Все", "All"), "Luma", "Windows", t("В Dock", "In Dock")];
+        let labels = [
+            t("Все", "All"),
+            "Luma",
+            system_text("Windows", "Linux"),
+            t("В Dock", "In Dock"),
+        ];
         for (i, name) in labels.into_iter().enumerate() {
             let b = tabs.sub(i as f32 * 89.5, 0., 89.5, 30.);
             let act = Act::Category(i as u8);
@@ -217,7 +222,10 @@ impl Ui<'_> {
             field.sub(50., 0., field.w - 119., 60.),
             Field::Query,
             if assign.is_some() {
-                self.t("Поиск в Windows", "Search Windows")
+                self.t(
+                    system_text("Поиск в Windows", "Поиск в Linux"),
+                    system_text("Search Windows", "Search Linux"),
+                )
             } else {
                 self.t("Поиск Spotlight", "Spotlight Search")
             },
@@ -264,7 +272,7 @@ impl Ui<'_> {
                         (
                             s.title(*icon).to_string(),
                             if matches!(icon, Icon::Link(_)) {
-                                "Windows"
+                                system_text("Windows", "Linux")
                             } else if matches!(icon, Icon::Task(_)) {
                                 self.t("Открытое окно", "Open window")
                             } else {

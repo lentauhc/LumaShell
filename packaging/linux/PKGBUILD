@@ -1,0 +1,30 @@
+# Build from the release archive produced by build.sh in the same directory.
+pkgname=luma-shell
+pkgver=2.3.2
+pkgrel=1
+pkgdesc="Luma desktop shell, menu bar, Dock, Finder and application launcher"
+arch=('x86_64')
+url="https://github.com/lentauhc/LumaShell"
+license=('LicenseRef-LumaShell')
+depends=('glibc' 'gcc-libs' 'gtk3' 'gtk-layer-shell' 'librsvg' 'libx11' 'dbus'
+         'curl' 'ca-certificates' 'xdg-utils' 'xdg-user-dirs' 'openbox' 'picom' 'xorg-server')
+optdepends=('ffmpeg: animated wallpapers'
+            'inter-font: preferred UI font'
+            'noto-fonts: extra language coverage'
+            'brightnessctl: laptop brightness'
+            'playerctl: multimedia keys in Luma sessions'
+            'ddcutil: external monitor brightness'
+            'wireplumber: PipeWire volume control'
+            'libpulse: button sounds and PulseAudio volume control'
+            'gvfs: trash and desktop metadata'
+            'sway: optional Wayland login session'
+            'xorg-xwayland: X11 clients under Sway'
+            'dunst: desktop notifications'
+            'polkit-gnome: authorization dialogs'
+            'xterm: terminal for Ctrl+Alt+T')
+options=('!strip' '!debug')
+source=("LumaShell-${pkgver}-linux-x86_64.tar.gz")
+sha256sums=('@SHA256@')
+package() {
+    cp -a "$srcdir/LumaShell-$pkgver-linux-x86_64/usr" "$pkgdir/"
+}

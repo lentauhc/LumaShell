@@ -1,0 +1,14 @@
+Package: luma-shell
+Version: 2.3.2-1
+Section: x11
+Priority: optional
+Architecture: amd64
+Maintainer: Luma Shell <lentauhc@users.noreply.github.com>
+Homepage: https://github.com/lentauhc/LumaShell
+Depends: libc6 (>= 2.38), libgcc-s1, libgtk-3-0t64 (>= 3.24), libgtk-layer-shell0 (>= 0.6), libglib2.0-0t64 (>= 2.70), libpango-1.0-0 (>= 1.50), libpangocairo-1.0-0, libcairo2, libgdk-pixbuf-2.0-0, librsvg2-common, libx11-6, dbus, curl, ca-certificates, xdg-utils, xdg-user-dirs, openbox, picom, xserver-xorg-core
+Recommends: fonts-inter, fonts-noto-core, ffmpeg, brightnessctl, ddcutil, pulseaudio-utils, libpulse0, gvfs, playerctl, x-terminal-emulator, dunst, policykit-1-gnome | polkit-1-auth-agent
+Suggests: sway, pavucontrol, arandr, xwayland
+Description: Luma desktop shell, menu bar, Dock, Finder and launcher
+ A reversible Rust desktop with X11 and Wayland support. Includes an
+ independent Openbox session and an optional Sway session. Select Luma at
+ the login screen or run luma-shell --windowed to try it in a window.

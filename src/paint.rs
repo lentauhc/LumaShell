@@ -57,6 +57,9 @@ pub struct Canvas {
     pub search_caret: std::cell::Cell<Option<(Rect, Color, bool)>>,
 }
 pub type Bitmap = ID2D1Bitmap;
+pub fn bitmap_size(img: &Bitmap) -> windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_F {
+    unsafe { img.GetSize() }
+}
 fn rounded(b: Rect, rad: f32) -> D2D1_ROUNDED_RECT {
     let m = rad.min(b.w * 0.5).min(b.h * 0.5).max(0.);
     D2D1_ROUNDED_RECT {
@@ -555,5 +558,55 @@ impl Canvas {
         self.place(&run, pt(b.x, b.y), c);
         self.unclip();
         run.height
+    }
+}
+
+// Shared controls use UTF-8 byte offsets. DirectWrite indexes UTF-16.
+impl TextRun {
+    pub fn caret(&self, text: &str, byte: usize) -> Rect {
+        let units = text[..text.floor_char_boundary(byte.min(text.len()))]
+            .encode_utf16()
+            .count() as u32;
+        let mut info = DWRITE_HIT_TEST_METRICS::default();
+        let (mut x, mut y) = (0., 0.);
+        unsafe {
+            let _ = self
+                .layout
+                .HitTestTextPosition(units, false, &mut x, &mut y, &mut info);
+        }
+        r(x, y, info.width, info.height)
+    }
+    pub fn index_at(&self, text: &str, x: f32, y: f32) -> Option<usize> {
+        let mut info = DWRITE_HIT_TEST_METRICS::default();
+        let (mut trailing, mut inside) = (Default::default(), Default::default());
+        unsafe {
+            self.layout
+                .HitTestPoint(x, y, &mut trailing, &mut inside, &mut info)
+        }
+        .ok()?;
+        Some(crate::tools::utf8pos(
+            text,
+            info.textPosition + if trailing.as_bool() { info.length } else { 0 },
+        ))
+    }
+    pub fn selection(&self, text: &str, sel: std::ops::Range<usize>, origin: Point) -> Vec<Rect> {
+        let start = text[..sel.start].encode_utf16().count() as u32;
+        let count = text[sel].encode_utf16().count() as u32;
+        let mut data = vec![Default::default(); 128];
+        let mut actual = 0;
+        unsafe {
+            let _ = self.layout.HitTestTextRange(
+                start,
+                count,
+                origin.x,
+                origin.y,
+                Some(&mut data),
+                &mut actual,
+            );
+        }
+        data.into_iter()
+            .take(actual as usize)
+            .map(|t| r(t.left, t.top, t.width, t.height))
+            .collect()
     }
 }

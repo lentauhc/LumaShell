@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<openbox_config xmlns="http://openbox.org/3.4/rc">
+  <focus><focusNew>yes</focusNew><followMouse>no</followMouse><focusLast>yes</focusLast></focus>
+  <placement><policy>Smart</policy><monitor>Mouse</monitor><center>yes</center></placement>
+  <theme>
+    <name>LumaShell</name>
+    <titleLayout>CIML</titleLayout>
+    <keepBorder>no</keepBorder>
+    <font place="ActiveWindow"><name>Inter</name><size>10</size><weight>Bold</weight></font>
+    <font place="InactiveWindow"><name>Inter</name><size>10</size></font>
+  </theme>
+  <desktops><number>4</number><popupTime>500</popupTime></desktops>
+  <resize><drawContents>yes</drawContents><popupShow>Never</popupShow></resize>
+  <keyboard>
+    <keybind key="A-Tab"><action name="NextWindow"/></keybind>
+    <keybind key="A-S-Tab"><action name="PreviousWindow"/></keybind>
+    <keybind key="A-F4">
+      <action name="If">
+        <query target="focus"><type>desktop</type></query>
+        <then><action name="Execute"><command>luma-shell --power</command></action></then>
+        <else><action name="Close"/></else>
+      </action>
+    </keybind>
+    <keybind key="A-F10"><action name="ToggleMaximize"/></keybind>
+    <keybind key="C-A-Left"><action name="GoToDesktop"><to>left</to><wrap>yes</wrap></action></keybind>
+    <keybind key="C-A-Right"><action name="GoToDesktop"><to>right</to><wrap>yes</wrap></action></keybind>
+    <keybind key="C-A-t"><action name="Execute"><command>luma-shell --terminal</command></action></keybind>
+    <keybind key="C-A-Delete"><action name="Execute"><command>luma-shell --power</command></action></keybind>
+    <keybind key="XF86AudioRaiseVolume"><action name="Execute"><command>/usr/share/luma-shell/keys volume-up</command></action></keybind>
+    <keybind key="XF86AudioLowerVolume"><action name="Execute"><command>/usr/share/luma-shell/keys volume-down</command></action></keybind>
+    <keybind key="XF86AudioMute"><action name="Execute"><command>/usr/share/luma-shell/keys mute</command></action></keybind>
+    <keybind key="XF86AudioMicMute"><action name="Execute"><command>/usr/share/luma-shell/keys mic-mute</command></action></keybind>
+    <keybind key="XF86AudioPlay"><action name="Execute"><command>/usr/share/luma-shell/keys play-pause</command></action></keybind>
+    <keybind key="XF86AudioPause"><action name="Execute"><command>/usr/share/luma-shell/keys pause</command></action></keybind>
+    <keybind key="XF86AudioNext"><action name="Execute"><command>/usr/share/luma-shell/keys next</command></action></keybind>
+    <keybind key="XF86AudioPrev"><action name="Execute"><command>/usr/share/luma-shell/keys previous</command></action></keybind>
+    <keybind key="XF86MonBrightnessUp"><action name="Execute"><command>/usr/share/luma-shell/keys brighter</command></action></keybind>
+    <keybind key="XF86MonBrightnessDown"><action name="Execute"><command>/usr/share/luma-shell/keys dimmer</command></action></keybind>
+  </keyboard>
+  <mouse>
+    <dragThreshold>6</dragThreshold><doubleClickTime>400</doubleClickTime>
+    <context name="Client">
+      <mousebind button="Left" action="Press"><action name="Focus"/><action name="Raise"/></mousebind>
+      <mousebind button="Right" action="Press"><action name="Focus"/><action name="Raise"/></mousebind>
+    </context>
+    <context name="Frame">
+      <mousebind button="A-Left" action="Drag"><action name="Move"/></mousebind>
+      <mousebind button="A-Right" action="Drag"><action name="Resize"/></mousebind>
+    </context>
+    <context name="Titlebar">
+      <mousebind button="Left" action="Press"><action name="Focus"/><action name="Raise"/></mousebind>
+      <mousebind button="Left" action="Drag"><action name="Move"/></mousebind>
+      <mousebind button="Left" action="DoubleClick"><action name="ToggleMaximize"/></mousebind>
+    </context>
+    <context name="Close"><mousebind button="Left" action="Click"><action name="Close"/></mousebind></context>
+    <context name="Iconify"><mousebind button="Left" action="Click"><action name="Iconify"/></mousebind></context>
+    <context name="Maximize"><mousebind button="Left" action="Click"><action name="ToggleMaximize"/></mousebind></context>
+    <context name="Top Bottom Left Right TLCorner TRCorner BLCorner BRCorner">
+      <mousebind button="Left" action="Drag"><action name="Resize"/></mousebind>
+    </context>
+  </mouse>
+</openbox_config>

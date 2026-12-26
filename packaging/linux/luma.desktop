@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=Luma Shell (X11)
+Comment=Luma desktop with Openbox and Picom
+Comment[ru]=Рабочий стол Luma с Openbox и Picom
+Exec=luma-session
+TryExec=luma-session
+Type=Application

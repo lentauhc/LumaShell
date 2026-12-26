@@ -770,8 +770,14 @@ impl Ui<'_> {
         self.region(go, Act::RunWeb);
         c.ctr(
             self.t(
-                "Сайты открываются в вашем браузере Windows",
-                "Links open in your default Windows browser",
+                system_text(
+                    "Сайты открываются в вашем браузере Windows",
+                    "Сайты открываются в вашем браузере Linux",
+                ),
+                system_text(
+                    "Links open in your default Windows browser",
+                    "Links open in your default Linux browser",
+                ),
             ),
             main.row(276., 32.),
             14.,
@@ -930,13 +936,13 @@ impl Ui<'_> {
         self.title(b, Help);
         let view = b.sub(24., 56., b.w - 48., b.h - 68.);
         let rows=[
-            (self.t("Быстрый выход","Quick exit"),if s.shell{self.t("Ctrl + Alt + Backspace возвращает панели Windows. Win открывает приложения, Win + E — Finder, Win + I — настройки, Win + S — поиск.","Ctrl + Alt + Backspace restores Windows. Win opens apps, Win + E opens Finder, Win + I opens Settings and Win + S opens Search.")}else{self.t("Esc закрывает меню или возвращает оконный режим. F11 переключает полный экран. Alt + F4 завершает Luma.","Esc dismisses menus or returns to a window. F11 toggles full screen. Alt + F4 exits Luma.")}),
+            (self.t("Быстрый выход","Quick exit"),if s.shell{self.t(system_text("Ctrl + Alt + Backspace возвращает панели Windows. Win открывает приложения, Win + E — Finder, Win + I — настройки, Win + S — поиск.", "Ctrl + Alt + Shift + Esc завершает Luma. В сеансе Luma клавиша Super открывает приложения, Super + E — Finder, Super + I — настройки, Super + S — поиск."),system_text("Ctrl + Alt + Backspace restores Windows. Win opens apps, Win + E opens Finder, Win + I opens Settings and Win + S opens Search.", "Ctrl + Alt + Shift + Esc quits Luma. In a Luma session Super opens apps, Super + E opens Finder, Super + I opens settings and Super + S opens Search."))}else{self.t("Esc закрывает меню или возвращает оконный режим. F11 переключает полный экран. Alt + F4 завершает Luma.","Esc dismisses menus or returns to a window. F11 toggles full screen. Alt + F4 exits Luma.")}),
             (self.t("Приложения и поиск","Apps and search"),self.t("Нажмите второй значок Dock или F4. Печатайте для поиска, листайте колёсиком и нажмите Enter для запуска. Ctrl + Пробел открывает Spotlight.","Click the second Dock icon or press F4. Type to search, use the wheel to change pages and Enter to launch. Ctrl + Space opens Spotlight.")),
-            ("Dock",self.t("Правый клик по значку открывает команды настройки. Перетащите значок вдоль панели, чтобы изменить порядок. Внешние приложения открываются в Windows.","Right-click an icon to configure it. Drag along the Dock to reorder. External apps open in Windows.")),
+            ("Dock",self.t(system_text("Правый клик по значку открывает команды настройки. Перетащите значок вдоль панели, чтобы изменить порядок. Внешние приложения открываются в Windows.", "Правый клик по значку открывает команды настройки. Перетащите значок вдоль панели, чтобы изменить порядок. Внешние приложения открываются в Linux."),system_text("Right-click an icon to configure it. Drag along the Dock to reorder. External apps open in Windows.", "Right-click an icon to configure it. Drag along the Dock to reorder. External apps open in Linux."))),
             ("Finder",self.t("Двойной клик открывает файл или папку. Пробел включает быстрый просмотр. Ctrl + L позволяет ввести путь. Ctrl + Shift + N создаёт папку.","Double-click a file or folder to open it. Space opens Quick Look. Ctrl + L edits the current path. Ctrl + Shift + N creates a folder.")),
-            (self.t("Работа с окнами","Window management"),self.t("F3 показывает окна, F10 скрывает их. Двойной клик на заголовке разворачивает окно. Ctrl + W закрывает его. Для возврата из Windows используйте Alt + Tab.","F3 shows open windows, F10 hides them. Double-click a title bar to zoom. Ctrl + W closes the current window. Use Alt + Tab to return from Windows.")),
-            (self.t("Системные настройки","System Settings"),self.t("Ctrl + запятая открывает настройки Luma. Системные разделы с пометкой Windows открывают соответствующие параметры компьютера.","Ctrl + comma opens Luma settings. Sections marked Windows open settings on your computer.")),
-            (self.t("Личные данные","Personal data"),self.t("Заметки, контакты и задачи хранятся в профиле Windows на этом компьютере. Встроенной синхронизации с iCloud нет.","Notes, contacts and tasks are stored in your Windows profile on this PC. This app does not sync with iCloud.")),
+            (self.t("Работа с окнами","Window management"),self.t(system_text("F3 показывает окна, F10 скрывает их. Двойной клик на заголовке разворачивает окно. Ctrl + W закрывает его. Для возврата из Windows используйте Alt + Tab.", "F3 показывает окна, F10 скрывает их. Двойной клик на заголовке разворачивает окно. Ctrl + W закрывает его. Для возврата из Linux используйте Alt + Tab."),system_text("F3 shows open windows, F10 hides them. Double-click a title bar to zoom. Ctrl + W closes the current window. Use Alt + Tab to return from Windows.", "F3 shows open windows, F10 hides them. Double-click a title bar to zoom. Ctrl + W closes the current window. Use Alt + Tab to return from Linux."))),
+            (self.t("Системные настройки","System Settings"),self.t(system_text("Ctrl + запятая открывает настройки Luma. Системные разделы с пометкой Windows открывают соответствующие параметры компьютера.", "Ctrl + запятая открывает настройки Luma. Системные разделы с пометкой Linux открывают соответствующие параметры компьютера."),system_text("Ctrl + comma opens Luma settings. Sections marked Windows open settings on your computer.", "Ctrl + comma opens Luma settings. Sections marked Linux open settings on your computer."))),
+            (self.t("Личные данные","Personal data"),self.t(system_text("Заметки, контакты и задачи хранятся в профиле Windows на этом компьютере. Встроенной синхронизации с iCloud нет.", "Заметки, контакты и задачи хранятся в профиле Linux на этом компьютере. Встроенной синхронизации с iCloud нет."),system_text("Notes, contacts and tasks are stored in your Windows profile on this PC. This app does not sync with iCloud.", "Notes, contacts and tasks are stored in your Linux profile on this PC. This app does not sync with iCloud."))),
         ];
         let mut y = view.y - s.offset(Scroll::Help);
         self.clipped(view, || {

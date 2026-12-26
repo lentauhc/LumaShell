@@ -2,6 +2,7 @@
 //! A slow DDC/CI bus must never block the message pump or receive every drag event.
 use super::*;
 use std::{collections::BTreeMap, thread::JoinHandle};
+#[cfg_attr(target_os = "linux", path = "../../linux/monitors.rs")]
 mod hardware;
 type Requests = BTreeMap<String, u8>;
 
@@ -27,6 +28,7 @@ impl Scale {
     }
 }
 
+#[cfg(any(windows, test))]
 fn matches_panel(key: &str, id: &str) -> bool {
     let id = id
         .rsplit_once('_')
@@ -123,7 +125,11 @@ impl Brightness {
 }
 impl State {
     pub fn brightness_update(&mut self) -> bool {
-        if TESTING.get() || self.demo {
+        #[cfg(windows)]
+        if TESTING.get() {
+            return false;
+        }
+        if self.demo {
             return false;
         }
         let visible = self.panel == Panel::Center
@@ -136,7 +142,7 @@ impl State {
         self.brightness.poll(visible, dragging)
     }
 }
-pub(super) fn probe(state: &mut State) -> String {
+pub(crate) fn probe(state: &mut State) -> String {
     let mut report = String::new();
     let result = std::thread::spawn(|| hardware::scan(&Requests::new(), true))
         .join()

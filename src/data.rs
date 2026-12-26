@@ -50,6 +50,13 @@ pub const ACCENTS: [u32; 8] = [
 pub const COLORS: [u32; 8] = [
     0x20242b, 0x087bf6, 0xb15ce8, 0xff4775, 0xf04444, 0xff9c16, 0x2ebd62, 0xffffff,
 ];
+pub const fn system_text(windows: &'static str, linux: &'static str) -> &'static str {
+    if cfg!(target_os = "linux") {
+        linux
+    } else {
+        windows
+    }
+}
 pub fn tr<'a>(en: bool, ru: &'a str, eng: &'a str) -> &'a str {
     if en { eng } else { ru }
 }
@@ -330,6 +337,13 @@ impl Default for Prefs {
     }
 }
 impl Prefs {
+    #[cfg(target_os = "linux")]
+    pub fn path() -> PathBuf {
+        glib::user_config_dir()
+            .join("luma-shell")
+            .join("shell.json")
+    }
+    #[cfg(windows)]
     pub fn path() -> PathBuf {
         std::env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
@@ -390,7 +404,19 @@ impl Prefs {
         }
         let tmp = path.with_extension("json.tmp");
         let bytes = serde_json::to_vec(self)?;
+        #[cfg(windows)]
         let mut f = fs::File::create(&tmp)?;
+        #[cfg(target_os = "linux")]
+        let mut f = {
+            use std::os::unix::fs::OpenOptionsExt;
+            fs::OpenOptions::new()
+                .write(true)
+                .truncate(true)
+                .create(true)
+                .mode(0o600)
+                .custom_flags(libc::O_NOFOLLOW)
+                .open(&tmp)?
+        };
         io::Write::write_all(&mut f, &bytes)?;
         f.sync_all()?;
         drop(f);

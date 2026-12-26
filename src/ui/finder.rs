@@ -10,7 +10,7 @@ impl Ui<'_> {
         }
         if let Some(image) = texture.as_ref() {
             if f.kind == Kind::Image {
-                let size = unsafe { image.GetSize() };
+                let size = bitmap_size(image);
                 let ratio = (b.w / size.width).min(b.h / size.height);
                 let v = b.centered(size.width * ratio, size.height * ratio);
                 c.shadow(v, 3., 4., 1., 0.16);
@@ -576,7 +576,10 @@ impl Ui<'_> {
         );
         self.button(
             band.sub(band.w - 152., 5., 151., 33.),
-            self.t("В Проводнике", "Show in Explorer"),
+            self.t(
+                system_text("В Проводнике", "В файловом менеджере"),
+                system_text("Show in Explorer", "Show in file manager"),
+            ),
             Act::File(F::Explorer),
             false,
         );

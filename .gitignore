@@ -1,4 +1,5 @@
 /target/
+/dist/linux/
 *.exe
 *.pdb
 *.zip

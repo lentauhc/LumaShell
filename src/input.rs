@@ -1,8 +1,9 @@
+#[cfg(target_os = "linux")]
+use crate::keys::*;
 use crate::{data::*, geom::*, model::*, paint::*, tools::*};
 use std::time::{Duration, Instant};
-use windows::Win32::{
-    Graphics::DirectWrite::DWRITE_HIT_TEST_METRICS, UI::Input::KeyboardAndMouse::*,
-};
+#[cfg(windows)]
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
 impl State {
     pub fn advance(&mut self) {
         self.animating = false;
@@ -224,8 +225,7 @@ impl State {
             _ => (13.5, 12.),
         };
         let run = c.run(s, size, Normal, if wrap { b.w } else { 100000. }, wrap);
-        let mut m = DWRITE_HIT_TEST_METRICS::default();
-        let (mut trailing, mut inside) = (Default::default(), Default::default());
+
         let mut x = p.x - b.x - dx;
         let y = if wrap {
             p.y - b.y + self.work.editor.scroll
@@ -233,31 +233,10 @@ impl State {
             (p.y - b.cy()) + run.height / 2.
         };
         if !wrap && run.width > b.w - dx - 10. {
-            let cursor = s[..s.floor_char_boundary(self.work.editor.caret.min(s.len()))]
-                .encode_utf16()
-                .count() as u32;
-            let mut caret = pt(0., 0.);
-            unsafe {
-                let _ = run.layout.HitTestTextPosition(
-                    cursor,
-                    false,
-                    &mut caret.x,
-                    &mut caret.y,
-                    &mut m,
-                );
-            }
+            let caret = run.caret(s, self.work.editor.caret);
             x += (caret.x - b.w + dx + 13.).max(0.);
         }
-        if unsafe {
-            run.layout
-                .HitTestPoint(x, y, &mut trailing, &mut inside, &mut m)
-        }
-        .is_ok()
-        {
-            let pos = utf8pos(
-                s,
-                m.textPosition + if trailing.as_bool() { m.length } else { 0 },
-            );
+        if let Some(pos) = run.index_at(s, x, y) {
             self.work.editor.jump(pos, extend);
             self.blink = Instant::now();
         }
@@ -827,18 +806,10 @@ impl State {
                         .map(|h| h.rect)
                     {
                         let run = c.run(s, 17., Normal, b.w, true);
-                        let mut hit = DWRITE_HIT_TEST_METRICS::default();
-                        let mut p = pt(0., 0.);
-                        let count = s[..idx].encode_utf16().count() as u32;
-                        unsafe {
-                            let _ = run
-                                .layout
-                                .HitTestTextPosition(count, false, &mut p.x, &mut p.y, &mut hit);
-                        }
+                        let p = run.caret(s, idx);
                         let dest = pt(
                             b.x + p.x,
-                            b.y + p.y + hit.height * if key == VK_UP { -0.5 } else { 1.5 }
-                                - e.scroll,
+                            b.y + p.y + p.h * if key == VK_UP { -0.5 } else { 1.5 } - e.scroll,
                         );
                         self.click_text(c, f, b, dest, shift);
                     }
@@ -925,16 +896,7 @@ impl State {
         let text = self.text(Field::Note);
         let e = &self.work.editor;
         let run = c.run(text, 17., Normal, b.w, true);
-        let mut p = pt(0., 0.);
-        let mut hit = DWRITE_HIT_TEST_METRICS::default();
-        let count = text[..text.floor_char_boundary(e.caret.min(text.len()))]
-            .encode_utf16()
-            .count() as u32;
-        unsafe {
-            let _ = run
-                .layout
-                .HitTestTextPosition(count, false, &mut p.x, &mut p.y, &mut hit);
-        }
-        self.work.editor.scroll = e.scroll.min(p.y).max(p.y + hit.height - b.h + 8.).max(0.);
+        let p = run.caret(text, e.caret);
+        self.work.editor.scroll = e.scroll.min(p.y).max(p.y + p.h - b.h + 8.).max(0.);
     }
 }

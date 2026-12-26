@@ -1,6 +1,16 @@
 //! Explorer positions and local overrides live in physical virtual-screen coordinates.
-use crate::{files::File, geom::*, model::State, platform::take};
-use std::{collections::HashMap, path::PathBuf};
+#[cfg(any(test, windows))]
+use crate::files::File;
+#[cfg(target_os = "linux")]
+pub use crate::platform::Bounds as RECT;
+#[cfg(windows)]
+use crate::platform::take;
+use crate::{geom::*, model::State};
+#[cfg(windows)]
+use std::collections::HashMap;
+#[cfg(any(test, windows))]
+use std::path::PathBuf;
+#[cfg(windows)]
 use windows::{
     Win32::{
         Foundation::{POINT, RECT},
@@ -11,6 +21,7 @@ use windows::{
     core::{Interface, Result},
 };
 
+#[cfg(windows)]
 pub fn explorer(files: &mut Vec<File>) {
     let view = (|| -> Result<IFolderView2> {
         unsafe {
@@ -206,7 +217,7 @@ impl State {
         }
     }
 }
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
     #[test]

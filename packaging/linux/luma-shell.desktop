@@ -1,0 +1,34 @@
+[Desktop Entry]
+Type=Application
+Name=Luma Shell
+GenericName=Desktop shell
+GenericName[ru]=Оболочка рабочего стола
+Comment=Menu bar, Dock, Finder and application launcher
+Comment[ru]=Строка меню, Dock, Finder и запуск приложений
+Exec=luma-shell
+Icon=luma-shell
+Terminal=false
+Categories=System;
+StartupNotify=false
+StartupWMClass=Luma-shell
+X-KDE-Wayland-Interfaces=org_kde_plasma_window_management,org_kde_plasma_virtual_desktop_management
+Actions=Settings;Finder;Windowed;Quit;
+
+[Desktop Action Settings]
+Name=Settings
+Name[ru]=Настройки
+Exec=luma-shell --settings
+
+[Desktop Action Finder]
+Name=Finder
+Exec=luma-shell --finder
+
+[Desktop Action Windowed]
+Name=Try in a window
+Name[ru]=Открыть в окне
+Exec=luma-shell --windowed
+
+[Desktop Action Quit]
+Name=Quit Luma
+Name[ru]=Завершить Luma
+Exec=luma-shell --quit

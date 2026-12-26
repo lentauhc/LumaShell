@@ -1,4 +1,10 @@
-# Luma Shell 2.3.2 для Windows x64
+# Luma Shell 2.3.2
+
+**Linux x86_64** · [Mint (.deb)](https://github.com/lentauhc/LumaShell/releases/download/linux-v2.3.2/luma-shell_2.3.2-1_amd64.deb) · [Arch и CachyOS (.pkg.tar.zst)](https://github.com/lentauhc/LumaShell/releases/download/linux-v2.3.2/luma-shell-2.3.2-1-x86_64.pkg.tar.zst) · [Архив](https://github.com/lentauhc/LumaShell/releases/download/linux-v2.3.2/LumaShell-2.3.2-linux-x86_64.tar.gz) · [Установка и возможности Linux](LINUX.md)
+
+Для отдельного рабочего стола после установки пакета выберите **Luma Shell (X11)** на экране входа. Обычный сеанс можно выбрать при следующем входе. [Все файлы Linux и плагины](https://github.com/lentauhc/LumaShell/releases/tag/linux-v2.3.2).
+
+## Windows x64
 
 Luma Shell меняет рабочий стол Windows и добавляет строку меню, Dock, Finder и поиск приложений на нескольких мониторах. Оболочка написана на Rust. Изменения можно отменить без переустановки Windows.
 

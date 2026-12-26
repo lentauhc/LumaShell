@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Luma Settings
+Name[ru]=Настройки Luma
+Exec=luma-shell --settings
+Icon=preferences-system
+Categories=Settings;DesktopSettings;
+Terminal=false
+NoDisplay=true

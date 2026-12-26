@@ -1,0 +1,7 @@
+#!/bin/sh
+# No user session files are edited. Processes here share the login session.
+for agent in /usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1 /usr/lib/polkit-kde-authentication-agent-1 /usr/libexec/polkit-mate-authentication-agent-1 /usr/lib/policykit-1-gnome/polkit-gnome-authentication-agent-1 /usr/libexec/polkit-gnome-authentication-agent-1; do
+    if [ -x "$agent" ]; then "$agent" & break; fi
+done
+if command -v dunst >/dev/null 2>&1; then dunst & fi
+if command -v nm-applet >/dev/null 2>&1; then nm-applet --indicator & fi

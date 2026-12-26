@@ -3,10 +3,11 @@ use crate::{
     data::{App, App::*, Link, tr},
     platform,
 };
+#[cfg(windows)]
+use std::os::windows::fs::MetadataExt;
 use std::{
     fs,
     io::Read,
-    os::windows::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::mpsc::{self, Receiver, Sender},
     thread,
@@ -27,6 +28,8 @@ pub enum Kind {
 #[derive(Clone, Debug)]
 pub struct File {
     pub explorer: Option<[i32; 4]>,
+    #[cfg(target_os = "linux")]
+    desktop_title: Option<String>,
     pub path: PathBuf,
     pub name: String,
     pub lower: String,
@@ -60,11 +63,15 @@ impl File {
                 "pdf" => Kind::Pdf,
                 "zip" | "7z" | "rar" | "gz" | "tar" => Kind::Archive,
                 "exe" | "lnk" | "url" | "msi" => Kind::AppFile,
+                #[cfg(target_os = "linux")]
+                "desktop" | "appimage" => Kind::AppFile,
                 _ => Kind::Other,
             }
         };
         Self {
             explorer: None,
+            #[cfg(target_os = "linux")]
+            desktop_title: None,
             path,
             name,
             lower,
@@ -75,6 +82,10 @@ impl File {
     }
     /// Keep the on-disk name intact for Finder, launching, rename and file operations.
     pub fn desktop_label(&self) -> &str {
+        #[cfg(target_os = "linux")]
+        if let Some(title) = &self.desktop_title {
+            return title;
+        }
         if self.kind == Kind::Dir {
             return &self.name;
         }
@@ -126,6 +137,11 @@ impl File {
         stem
     }
     pub fn id(&self) -> String {
+        #[cfg(target_os = "linux")]
+        if self.path.to_str().is_none() {
+            use gio::prelude::FileExt;
+            return gio::File::for_path(&self.path).uri().to_string();
+        }
         format!("file:{}", self.path.display())
     }
     pub fn ext(&self) -> String {
@@ -280,6 +296,28 @@ impl Folder {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn scan(path: &Path, hidden: bool, app: App) -> std::io::Result<Vec<File>> {
+    let mut out = scan_dir(path, hidden, app)?;
+    if app == Apps {
+        use gio::prelude::AppInfoExt;
+        use std::os::unix::fs::PermissionsExt;
+        for file in &mut out {
+            if file.path.extension().is_some_and(|e| e == "desktop")
+                && file
+                    .path
+                    .metadata()
+                    .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+                && let Some(info) = gio::DesktopAppInfo::from_filename(&file.path)
+            {
+                file.desktop_title = Some(info.display_name().to_string());
+            }
+        }
+        platform::desktop_positions(&mut out);
+    }
+    Ok(out)
+}
+#[cfg(windows)]
 fn scan(path: &Path, hidden: bool, app: App) -> std::io::Result<Vec<File>> {
     if app != Apps || path != platform::known(&windows::Win32::UI::Shell::FOLDERID_Desktop) {
         return scan_dir(path, hidden, app);
@@ -297,7 +335,17 @@ fn scan(path: &Path, hidden: bool, app: App) -> std::io::Result<Vec<File>> {
 fn scan_dir(path: &Path, hidden: bool, app: App) -> std::io::Result<Vec<File>> {
     let mut out = Vec::new();
     for e in fs::read_dir(path)?.flatten() {
+        #[cfg(target_os = "linux")]
+        let Ok(m) = fs::metadata(e.path()).or_else(|_| e.metadata()) else {
+            continue;
+        };
+        #[cfg(target_os = "linux")]
+        if !hidden && e.file_name().as_encoded_bytes().starts_with(b".") {
+            continue;
+        }
+        #[cfg(windows)]
         let Ok(m) = e.metadata() else { continue };
+        #[cfg(windows)]
         if !hidden
             && (m.file_attributes() & 6 != 0
                 || app != Apps && e.file_name().to_string_lossy().starts_with('.'))
@@ -349,15 +397,20 @@ pub enum Reply {
 #[derive(Clone)]
 pub struct Outbox {
     tx: mpsc::SyncSender<Reply>,
+    #[cfg(windows)]
     ui: u32,
 }
 impl Outbox {
     pub fn send(&self, value: Reply) -> Result<(), ()> {
+        #[cfg(windows)]
         use windows::Win32::{
             Foundation::{LPARAM, WPARAM},
             UI::WindowsAndMessaging::{PostThreadMessageW, WM_NULL},
         };
         self.tx.send(value).map_err(|_| ())?;
+        #[cfg(target_os = "linux")]
+        crate::host::wake();
+        #[cfg(windows)]
         unsafe {
             let _ = PostThreadMessageW(self.ui, WM_NULL, WPARAM(0), LPARAM(0));
         }
@@ -374,6 +427,7 @@ impl Workers {
         let (raw, inbox) = mpsc::sync_channel(32);
         let tx = Outbox {
             tx: raw,
+            #[cfg(windows)]
             ui: unsafe { windows::Win32::System::Threading::GetCurrentThreadId() },
         };
         let (send, recv) = mpsc::channel();
@@ -384,6 +438,7 @@ impl Workers {
         let (tiles, thumb_rx) = mpsc::channel::<(String, PathBuf, bool)>();
         let images = tx.clone();
         thread::spawn(move || {
+            #[cfg(windows)]
             let Ok(_com) = platform::Apartment::new() else {
                 return;
             };
@@ -404,6 +459,7 @@ impl Workers {
         let apps = tx.clone();
         let _ = refresh.send(None);
         thread::spawn(move || {
+            #[cfg(windows)]
             let Ok(_com) = platform::Apartment::new() else {
                 return;
             };
@@ -442,6 +498,7 @@ impl Workers {
             }
         });
         thread::spawn(move || {
+            #[cfg(windows)]
             let Ok(_com) = platform::Apartment::new() else {
                 return;
             };
@@ -463,6 +520,7 @@ impl Workers {
                     Job::Settings => {
                         let output = tx.clone();
                         thread::spawn(move || {
+                            #[cfg(windows)]
                             let _com = platform::Apartment::new();
                             let _ =
                                 output.send(Reply::Settings(crate::settings_db::Catalog::read()));

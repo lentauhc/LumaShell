@@ -1,0 +1,58 @@
+! Decorations for applications which use the window manager title bar.
+border.width: 1
+padding.width: 5
+padding.height: 6
+window.handle.width: 2
+window.client.padding.width: 0
+*.justify: center
+window.*.label.bg: Parentrelative
+window.*.button.*.bg: Parentrelative
+window.*.grip.bg: Flat Solid
+window.*.handle.bg: Flat Solid
+window.*.grip.bg.color: #efeff1
+window.*.handle.bg.color: #efeff1
+window.active.border.color: #adaeb5
+window.active.title.separator.color: #d5d6da
+window.active.title.bg: Flat Gradient Vertical
+window.active.title.bg.color: #f8f8fa
+window.active.title.bg.colorTo: #ededf0
+window.active.label.text.color: #252529
+window.active.button.*.image.color: #87888c
+window.active.button.hover.image.color: #53545b
+window.active.button.pressed.image.color: #007aff
+window.active.button.disabled.image.color: #dadbdd
+window.inactive.border.color: #c5c5ca
+window.inactive.title.separator.color: #dedfe1
+window.inactive.title.bg: Flat Solid
+window.inactive.title.bg.color: #f6f6f7
+window.inactive.label.text.color: #838389
+window.inactive.button.*.image.color: #cdced1
+window.inactive.button.hover.image.color: #76777d
+window.inactive.button.pressed.image.color: #007aff
+menu.border.width: 1
+menu.border.color: #b9b9bf
+menu.title.bg: Flat Solid
+menu.title.bg.color: #f1f1f3
+menu.title.text.color: #17171a
+menu.items.bg: Flat Solid
+menu.items.bg.color: #f8f8fa
+menu.items.text.color: #212125
+menu.items.disabled.text.color: #99999f
+menu.items.active.bg: Flat Solid
+menu.items.active.bg.color: #087ff6
+menu.items.active.text.color: #ffffff
+menu.separator.color: #d4d5d9
+menu.separator.padding.width: 6
+menu.separator.padding.height: 3
+osd.border.width: 1
+osd.border.color: #d1d1d7
+osd.bg: Flat Solid
+osd.bg.color: #efeff2
+osd.active.label.bg: Parentrelative
+osd.active.label.text.color: #26262a
+osd.inactive.label.bg: Parentrelative
+osd.inactive.label.text.color: #77777c
+osd.hilight.bg: Flat Solid
+osd.hilight.bg.color: #007aff
+osd.unhilight.bg: Flat Solid
+osd.unhilight.bg.color: #c3c4c8
