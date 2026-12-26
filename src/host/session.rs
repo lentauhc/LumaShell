@@ -237,6 +237,7 @@ struct Session {
     target: usize,
     drag: Option<Drag>,
     motion: Option<motion::Effect>,
+    jelly: motion::native::Follower,
     keys: Option<keys::Keys>,
     guard: Option<rescue::Guard>,
     router: routing::Router,
@@ -263,6 +264,7 @@ impl Drop for Session {
         routing::Router::protect(false);
         self.keys.take();
         self.motion.take();
+        self.jelly.reset();
         self.views.clear();
         if self.applied
             && let Some(g) = &self.guard
@@ -304,6 +306,7 @@ impl Session {
             views: Vec::new(),
             drag: None,
             motion: None,
+            jelly: Default::default(),
             keys: None,
             guard: None,
             router: Default::default(),
@@ -364,6 +367,7 @@ impl Session {
     }
     fn build_desktops(&mut self) -> TestResult {
         self.motion.take();
+        self.jelly.reset();
         self.host.state.brightness.reset();
         self.host.state.layout.monitors = self.screens.iter().map(|d| d.rect).collect();
         self.host.state.layout.slots.clear();
@@ -993,6 +997,11 @@ impl Session {
             self.views[i].front();
         }
         drew |= self.motion_frame();
+        self.jelly.tick(
+            &self.host.state,
+            &self.screens,
+            self.panel == Panel::Closed && self.drag.is_none() && self.motion.is_none(),
+        );
         if drew {
             self.last_frame = Instant::now();
         }
@@ -1375,7 +1384,7 @@ impl Session {
             .views
             .iter()
             .any(|v| v.visible && !v.minimized && (v.moving || v.render))
-            || self.motion.is_some()
+            || self.motion.as_ref().is_some_and(|m| m.moving())
             || s.work.watch.since.is_some() && s.active() == Some(Clock);
         let timeout = if busy {
             16u32.saturating_sub(self.last_frame.elapsed().as_millis() as u32)
@@ -1387,7 +1396,12 @@ impl Session {
             225
         };
         unsafe {
-            MsgWaitForMultipleObjectsEx(None, timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            MsgWaitForMultipleObjectsEx(
+                None,
+                timeout.min(self.jelly.delay()),
+                QS_ALLINPUT,
+                MWMO_INPUTAVAILABLE,
+            );
         }
     }
 }

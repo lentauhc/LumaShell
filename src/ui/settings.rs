@@ -727,8 +727,8 @@ impl Rows<'_, '_> {
                         "\u{e7c9}",
                         0x14ad88,
                         t(
-                            "При перетаскивании окна Luma пружинят вслед за мышью.",
-                            "Luma windows flex and spring back as you drag them.",
+                            "Окна Luma и приложений Windows пружинят при перетаскивании.",
+                            "Luma and Windows apps flex and spring back as you drag them.",
                         ),
                     ),
                     (

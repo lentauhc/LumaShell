@@ -1,6 +1,6 @@
-//! Short-lived compositor for our own client windows only. Capture one frame
-//! from the Luma model, never from another process or the screen. The actual
-//! HWND keeps focus and capture. No surface or timer survives the transition.
+//! In-process window animation and the spring shared with the native window
+//! follower. A drag owns one surface, including pauses before mouse-up.
+pub(super) mod native;
 use self::Kind::*;
 use super::*;
 use crate::paint::Bitmap;
@@ -18,7 +18,7 @@ impl State {
     pub(super) fn transitions(&self) -> bool {
         self.pref.motion && self.pref.use_animations && self.plugins.active(2)
     }
-    fn flexible(&self) -> bool {
+    pub(super) fn flexible(&self) -> bool {
         self.pref.motion && self.plugins.active(3)
     }
 }
@@ -26,6 +26,7 @@ impl State {
 struct Layer {
     hwnd: HWND,
     clipped: Option<HWND>,
+    cloaked: Option<HWND>,
     dib: Dib,
 }
 impl Layer {
@@ -56,6 +57,7 @@ impl Layer {
         Ok(Self {
             hwnd,
             clipped: None,
+            cloaked: None,
             dib,
         })
     }
@@ -75,11 +77,24 @@ impl Layer {
         }
         Ok(())
     }
-    fn reveal(&self) {
+    // This applies exclusively to a Luma client. Keep the HWND and mouse
+    // capture alive, while removing its rectangular DWM shadow as one unit.
+    fn cloak(client: HWND, on: bool) -> Result<()> {
+        let value = BOOL::from(on);
+        unsafe {
+            DwmSetWindowAttribute(
+                client,
+                DWMWA_CLOAK,
+                (&value as *const BOOL).cast(),
+                size_of::<BOOL>() as u32,
+            )
+        }
+    }
+    fn reveal(&self) -> Result<()> {
         if !TESTING.get() {
             unsafe {
                 if !IsWindowVisible(self.hwnd).as_bool() {
-                    let _ = SetWindowPos(
+                    SetWindowPos(
                         self.hwnd,
                         Some(HWND_TOP),
                         0,
@@ -87,15 +102,24 @@ impl Layer {
                         0,
                         0,
                         SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOSIZE | SWP_NOMOVE,
-                    );
+                    )?;
                 }
             }
         }
+        Ok(())
     }
 }
 impl Drop for Layer {
     fn drop(&mut self) {
         unsafe {
+            if let Some(h) = self.cloaked.take() {
+                let _ = Self::cloak(h, false);
+                // Let the compositor show the client underneath before the
+                // final layer disappears. Never wait for DWM during motion.
+                if !TESTING.get() && IsWindowVisible(h).as_bool() {
+                    let _ = DwmFlush();
+                }
+            }
             if let Some(h) = self.clipped.take() {
                 SetWindowRgn(h, None, true);
             }
@@ -105,7 +129,6 @@ impl Drop for Layer {
 }
 
 struct Spring {
-    source: Vec<u8>,
     last: POINT,
     impulses: VecDeque<(Instant, f32, f32)>,
     weights: Vec<(f32, f32)>,
@@ -113,7 +136,7 @@ struct Spring {
     margin: i32,
 }
 impl Spring {
-    fn new(pixels: Vec<u8>, b: RECT, s: &State, margin: i32) -> Self {
+    fn new(b: RECT, s: &State, margin: i32) -> Self {
         let rows = height(b);
         let weights = (0..rows)
             .map(|y| {
@@ -122,7 +145,6 @@ impl Spring {
             })
             .collect();
         Self {
-            source: pixels,
             last: POINT {
                 x: b.left,
                 y: b.top,
@@ -177,7 +199,7 @@ impl Spring {
         let max = self.margin as f32;
         Some((max * (delta.0 / max).tanh(), max * (delta.1 / max).tanh()))
     }
-    fn render(&self, layer: &mut Layer, b: RECT, delta: (f32, f32)) -> Result<()> {
+    fn render(&self, source: &[u8], layer: &mut Layer, b: RECT, delta: (f32, f32)) -> Result<()> {
         let (w, h) = (width(b) as usize, height(b) as usize);
         let pad = self.margin as usize;
         let stride = (w + 2 * pad) * 4;
@@ -193,18 +215,22 @@ impl Spring {
                 .clamp(0., (h - 1) as f32) as usize;
             let start = ((pad as f32 + wx * delta.0).round() as usize).min(pad * 2) * 4;
             row[..start].fill(0);
-            row[start..start + 4 * w].copy_from_slice(&self.source[sy * w * 4..(sy + 1) * w * 4]);
+            row[start..start + 4 * w].copy_from_slice(&source[sy * w * 4..(sy + 1) * w * 4]);
             row[start + w * 4..].fill(0);
         }
+        // Keep the layered HWND the same size throughout. Resizing this
+        // surface for each vertical wobble exposes its old rectangle in DWM.
+        target[len * stride..].fill(0);
+        let (cw, ch) = layer.dib.size();
         layer.dib.present(
             layer.hwnd,
-            at(b.left - self.margin, b.top, stride as i32 / 4, len as i32),
+            at(b.left - self.margin, b.top, cw as i32, ch as i32),
         )
     }
 }
 enum Frames {
     Zoom(Box<(Canvas, Bitmap)>),
-    Elastic(Spring),
+    Elastic(Spring, Vec<u8>),
 }
 pub(super) struct Effect {
     client: HWND,
@@ -215,6 +241,7 @@ pub(super) struct Effect {
     target: Point,
     started: Instant,
     last: Option<Instant>,
+    resting: bool,
 }
 fn round_corners(data: &mut [u8], w: usize, h: usize, scale: f32) {
     let r = ((8. * scale).round() as usize).min(w / 2).min(h / 2);
@@ -282,13 +309,13 @@ impl Effect {
         c.copy_region(&mut source, w, h, w)?;
         round_corners(&mut source, w as usize, h as usize, v.scale);
         let frame = if kind == Jelly {
-            Frames::Elastic(Spring::new(source, b, s, margin))
+            Frames::Elastic(Spring::new(b, s, margin), source)
         } else {
             let img = c.upload(w as u32, h as u32, &source)?;
             Frames::Zoom(Box::new((c, img)))
         };
         let mut layer = Layer::new(cw, ch, kind)?;
-        if matches!(kind, Open | Restore | Jelly) {
+        if matches!(kind, Open | Restore) {
             layer.cover(v.hwnd)?;
         }
         Ok(Self {
@@ -300,13 +327,18 @@ impl Effect {
             target,
             started: Instant::now(),
             last: None,
+            resting: false,
         })
     }
-    fn render(&mut self, s: &State, current: Option<RECT>) -> Result<bool> {
+    pub(super) fn moving(&self) -> bool {
+        !self.resting
+    }
+    fn render(&mut self, s: &State, current: Option<RECT>, held: bool) -> Result<bool> {
         let now = Instant::now();
-        if self
-            .last
-            .is_some_and(|t| now.duration_since(t) < Duration::from_millis(15))
+        if !self.resting
+            && self
+                .last
+                .is_some_and(|t| now.duration_since(t) < Duration::from_millis(15))
         {
             return Ok(true);
         }
@@ -314,15 +346,27 @@ impl Effect {
         let b = self.bounds;
         let (w, h) = (width(b) as f32, height(b) as f32);
         match &mut self.frame {
-            Frames::Elastic(spring) => {
+            Frames::Elastic(spring, source) => {
                 let Some(rc) = current else { return Ok(false) };
-                if width(rc) != width(b) || height(rc) != height(b) {
+                if width(rc).abs_diff(width(b)) > 1 || height(rc).abs_diff(height(b)) > 1 {
                     return Ok(false);
                 }
-                let Some(delta) = spring.step(now, rc, |k, t| s.plugins.sample(3, k, t)) else {
+                let rc = at(rc.left, rc.top, width(b), height(b));
+                let delta = spring.step(now, rc, |k, t| s.plugins.sample(3, k, t));
+                if delta.is_none() && self.resting {
+                    return Ok(held);
+                }
+                self.resting = delta.is_none() && held;
+                spring.render(source, &mut self.layer, rc, delta.unwrap_or_default())?;
+                if self.layer.cloaked.is_none() {
+                    // Post the first complete frame before suppressing the original.
+                    self.layer.reveal()?;
+                    Layer::cloak(self.client, true)?;
+                    self.layer.cloaked = Some(self.client);
+                }
+                if !held && delta.is_none() {
                     return Ok(false);
-                };
-                spring.render(&mut self.layer, rc, delta)?;
+                }
             }
             Frames::Zoom(pair) => {
                 let forward = matches!(self.kind, Open | Restore);
@@ -383,7 +427,7 @@ impl Effect {
                 self.layer.dib.paint(self.layer.hwnd, c, rc)?;
             }
         }
-        self.layer.reveal();
+        self.layer.reveal()?;
         Ok(true)
     }
 }
@@ -468,9 +512,13 @@ impl Session {
             .iter()
             .find(|v| v.hwnd == fx.client)
             .map(|v| v.rc);
-        if !fx.render(&self.host.state, rc).unwrap_or(false) {
+        let held = self
+            .drag
+            .as_ref()
+            .is_some_and(|d| d.hwnd == fx.client && d.edges == 0);
+        if !fx.render(&self.host.state, rc, held).unwrap_or(false) {
             let client = fx.client;
-            let covered = fx.layer.clipped.is_some();
+            let covered = fx.layer.clipped.is_some() || fx.layer.cloaked.is_some();
             self.motion.take();
             if covered && let Some(v) = self.views.iter_mut().find(|v| v.hwnd == client) {
                 v.render = true;
@@ -482,6 +530,9 @@ impl Session {
 
 // Exercised only by --shell-check --fx-test with real, hidden windows.
 impl Effect {
+    pub(super) fn drag_layer(&self) -> (HWND, (u32, u32)) {
+        (self.layer.hwnd, self.layer.dib.size())
+    }
     pub(super) fn kind(&self) -> Kind {
         self.kind
     }
@@ -510,7 +561,7 @@ mod tests {
     fn spring_rests_without_a_timer() {
         let s = crate::showcase::fixture();
         let rc = at(400, 500, 400, 300);
-        let mut spring = Spring::new(vec![], rc, &s, 50);
+        let mut spring = Spring::new(rc, &s, 50);
         let now = Instant::now();
         assert!(spring.step(now, rc, |_, _| 1.).is_none());
         let b = at(800, 340, 400, 300);

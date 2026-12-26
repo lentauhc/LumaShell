@@ -1,4 +1,4 @@
-Luma Shell 2.3.0 | Third-party Rust libraries and build dependencies
+Luma Shell 2.3.1 | Third-party Rust libraries and build dependencies
 This file covers the versions pinned in Cargo.lock. When a crate offers a choice, the MIT terms are reproduced here.
 The visual reference in assets/reference.png was supplied with the project and is separate from these library licenses.
 

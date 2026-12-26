@@ -741,7 +741,8 @@ fn window_effects(shell: &mut Session, dir: &Path) -> TestResult {
         (0..PLUGIN_COUNT).all(|i| s.plugins.active(i)),
         "missing pinned plugin",
     )?;
-    let mut report = String::new();
+    let mut report = motion::native::exercise(shell.host.hwnd, s)?;
+    std::fs::write(dir.join("fx.txt"), &report)?;
     let mut check = |session: &mut Session, wanted: motion::Kind| -> TestResult {
         let mut frames = 0;
         let start = Instant::now();
@@ -800,11 +801,58 @@ fn window_effects(shell: &mut Session, dir: &Path) -> TestResult {
     shell.move_client(idx, &mut drag, to, false)?;
     shell.drag = Some(drag);
     shell.pump()?;
+    let layer = shell
+        .motion
+        .as_ref()
+        .ok_or("missing first jelly frame")?
+        .drag_layer();
+    for (dx, dy) in [(50, -52), (-97, 37), (100, -18), (-40, 55), (0, 0)] {
+        let point = POINT {
+            x: to.x + dx,
+            y: to.y + dy,
+        };
+        shell.move_client(idx, &mut drag, point, false)?;
+        std::thread::sleep(Duration::from_millis(16));
+        shell.pump()?;
+        ensure(
+            shell
+                .motion
+                .as_ref()
+                .is_some_and(|fx| fx.drag_layer() == layer),
+            "replaced drag layer",
+        )?;
+    }
+    std::thread::sleep(Duration::from_millis(715));
+    shell.pump()?;
+    ensure(
+        shell
+            .motion
+            .as_ref()
+            .is_some_and(|fx| !fx.moving() && fx.drag_layer() == layer),
+        "did not park while held",
+    )?;
+    let to = POINT {
+        x: to.x - 80,
+        y: to.y - 36,
+    };
+    shell.move_client(idx, &mut drag, to, false)?;
+    shell.pump()?;
+    ensure(
+        shell
+            .motion
+            .as_ref()
+            .is_some_and(|fx| fx.moving() && fx.drag_layer() == layer),
+        "blink on resume",
+    )?;
     std::thread::sleep(Duration::from_millis(16));
     shell.move_client(idx, &mut drag, to, true)?;
     shell.drag = None;
     shell.pump()?;
     check(shell, Jelly)?;
+    ensure(
+        !unsafe { IsWindow(Some(layer.0)) }.as_bool(),
+        "drag layer survived mouse-up",
+    )?;
     ensure(
         shell.views[idx].rc.left != initial.left,
         "motion changed drag result",
@@ -844,7 +892,7 @@ fn window_effects(shell: &mut Session, dir: &Path) -> TestResult {
         shell.motion.is_none() && shell.views[i].minimized,
         "disabled effect started",
     )?;
-    report += "No live motion after cancellation or disable.\n";
+    report += "One fixed layer through 5 direction changes, pause, resume and release.\nNo live motion after cancellation or disable.\n";
     std::fs::write(dir.join("fx.txt"), report)?;
     Ok(())
 }
