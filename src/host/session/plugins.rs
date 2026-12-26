@@ -133,6 +133,13 @@ pub(crate) struct Plugins {
     hover_display: usize,
 }
 impl Plugins {
+    // The movement thread owns its own library reference. Disabling the
+    // plugin in Settings cannot unload code still running on that thread.
+    pub(super) fn for_jelly() -> Option<Self> {
+        let mut p = Self::default();
+        p.apply(3, true);
+        p.active(3).then_some(p)
+    }
     pub fn busy(&self, i: usize) -> bool {
         self.jobs[i].is_some()
     }

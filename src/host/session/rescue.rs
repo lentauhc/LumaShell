@@ -188,6 +188,9 @@ pub fn watch(args: &[std::ffi::OsString], test: bool) -> TestResult {
             if wait == WAIT_OBJECT_0 || wait == WAIT_FAILED || !IsWindow(Some(hwnd)).as_bool() {
                 break;
             }
+            if !test {
+                motion::native::opacity::watchdog(hwnd, pid);
+            }
             let mut msg = MSG::default();
             while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
                 if msg.message == WM_HOTKEY && msg.wParam.0 == 202 {
@@ -205,6 +208,7 @@ pub fn watch(args: &[std::ffi::OsString], test: bool) -> TestResult {
             if WaitForSingleObject(other_event.0, 0) == WAIT_OBJECT_0 {
                 restore_others(&other);
             }
+            motion::native::opacity::recover(pid);
         }
     }
     Ok(())

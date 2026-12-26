@@ -137,11 +137,16 @@ struct Spring {
 }
 impl Spring {
     fn new(b: RECT, s: &State, margin: i32) -> Self {
+        Self::sampled(b, s.pref.jelly_strength, margin, |k, t| {
+            s.plugins.sample(3, k, t)
+        })
+    }
+    fn sampled(b: RECT, strength: u8, margin: i32, curve: impl Fn(u32, f32) -> f32) -> Self {
         let rows = height(b);
         let weights = (0..rows)
             .map(|y| {
                 let depth = y as f32 / (rows - 1).max(1) as f32;
-                (s.plugins.sample(3, 0, depth), s.plugins.sample(3, 1, depth))
+                (curve(0, depth), curve(1, depth))
             })
             .collect();
         Self {
@@ -151,7 +156,7 @@ impl Spring {
             },
             impulses: VecDeque::with_capacity(48),
             weights,
-            strength: s.pref.jelly_strength.min(2),
+            strength: strength.min(2),
             margin,
         }
     }

@@ -1,11 +1,21 @@
-//! Follow the foreground window with live DWM thumbnails. Only our overlay
-//! is positioned. No style, region, position or visibility changes to the
-//! source HWND, no screen reads, cross-process code or synthetic input.
+//! One live image per drag. Windows still owns the actual move loop, input
+//! and snapping. Only the temporary presentation is driven by this module.
+pub(in crate::host::session) mod opacity;
+#[cfg(test)]
+mod visual;
+mod worker;
 use super::*;
 use std::time::{Duration, Instant};
 use windows::Win32::{System::Threading::GetCurrentProcessId, UI::Accessibility::*};
+pub(in crate::host::session) use worker::Worker;
 
-const FRAME: Duration = Duration::from_millis(15);
+const FRAME: Duration = Duration::from_millis(12);
+struct Drag<'a> {
+    controller: HWND,
+    plugins: &'a plugins::Plugins,
+    strength: u8,
+    screens: &'a [Display],
+}
 thread_local! {
     static DIRTY:Cell<HWND>= const {Cell::new(HWND(std::ptr::null_mut()))};
 }
@@ -24,18 +34,18 @@ unsafe extern "system" fn location(
 }
 struct Hook(HWINEVENTHOOK);
 impl Hook {
-    fn new(tid: u32, pid: u32) -> Option<Self> {
+    fn listen(event: u32, tid: u32, pid: u32, flags: u32) -> Option<Self> {
         // Subscribe only to the foreground UI thread. This also covers custom
         // title bars that never enter the standard Windows move/size loop.
         let h = unsafe {
             SetWinEventHook(
-                EVENT_OBJECT_LOCATIONCHANGE,
-                EVENT_OBJECT_LOCATIONCHANGE,
+                event,
+                event,
                 None,
                 Some(location),
                 pid,
                 tid,
-                WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+                WINEVENT_OUTOFCONTEXT | flags,
             )
         };
         (!h.is_invalid()).then_some(Self(h))
@@ -86,47 +96,47 @@ fn thumbnail_frame(source: HWND, b: RECT, size: SIZE) -> RECT {
         }
         .is_ok()
         && (width(visible), height(visible)) == (w, h)
+        && rect_of(source) == Some(b)
+        && visible.left.abs_diff(b.left) <= width(b).abs_diff(w)
+        && visible.top.abs_diff(b.top) <= height(b).abs_diff(h)
     {
         return visible;
     }
-    at(
-        b.left + (width(b) - w) / 2,
-        b.top + (height(b) - h) / 2,
-        w,
-        h,
-    )
+    at(b.left + (width(b) - w) / 2, b.top, w, h)
 }
 
-// Keep the source entirely under the deformed image. The trailing side
-// stretches while the top edge stays pinned to the system drag handle.
+// The leading edge stays under the pointer. Translate each strip as a
+// whole rather than stretching it across the original, which duplicated
+// vertical dividers, text and the bottom corners on rapid direction changes.
 fn destination(src: RECT, pad: i32, weights: &[(f32, f32)], delta: (f32, f32)) -> RECT {
-    let n = weights.len();
     let (dx, dy) = delta;
-    let lag = (dx * weights[((src.top + src.bottom) / 2) as usize].0).round() as i32;
+    let lag = (dx * weights[((src.top + src.bottom - 1) / 2) as usize].0).round() as i32;
     let vertical = |y: i32| {
-        let weight = if y as usize == n {
+        let weight = if y as usize >= weights.len() {
             1.
         } else {
             weights[y as usize].1
         };
-        pad + y
-            + (if dy >= 0. {
-                dy * 0.86 * weight
-            } else {
-                dy * 0.65 * (1. - weight)
-            })
-            .round() as i32
+        pad + y + (dy * 0.72 * weight).round() as i32
     };
     RECT {
-        left: pad + lag.min(0),
-        right: pad + src.right + lag.max(0),
+        left: pad + lag,
+        right: pad + src.right + lag,
         top: vertical(src.top),
         bottom: vertical(src.bottom),
     }
 }
+fn band_count(height: i32) -> i32 {
+    // A short window can bend just as far as a long one. Keep the edge
+    // smooth on dialogs without increasing the budget for large windows.
+    (height / 5).clamp(8, 32)
+}
 
-// Destroy the relationships before destroying their destination.
+// Field order matters. Restore source opacity before dropping the live
+// relationships and finally their destination, including all error paths.
 struct Mirror {
+    lease: Option<opacity::Lease>,
+    source: HWND,
     bands: Vec<Strip>,
     target: Target,
     spring: Spring,
@@ -136,12 +146,25 @@ struct Mirror {
     position: Option<POINT>,
     z: HWND,
 }
+impl Drop for Mirror {
+    fn drop(&mut self) {
+        if let Some(lease) = &self.lease
+            && lease.reveal()
+        {
+            // Removing the layered style can wait for the source's message
+            // loop. Hide the mirror before that wait, particularly on snap.
+            unsafe {
+                let _ = ShowWindow(self.target.0, SW_HIDE);
+            }
+        }
+    }
+}
 impl Mirror {
-    fn new(source: HWND, b: RECT, s: &State) -> Result<Self> {
+    fn new(source: HWND, b: RECT, env: &Drag) -> Result<Self> {
         let target = Target(unsafe {
             CreateWindowExW(
                 WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_LAYERED,
-                PANEL_CLASS,
+                w!("STATIC"),
                 w!(""),
                 WS_POPUP,
                 0,
@@ -150,7 +173,7 @@ impl Mirror {
                 1,
                 None,
                 None,
-                Some(GetModuleHandleW(None)?.into()),
+                None,
                 None,
             )?
         });
@@ -172,27 +195,35 @@ impl Mirror {
         {
             return Err(E_INVALIDARG.into());
         }
-        let frame = thumbnail_frame(source, b, size);
+        // b is the previous event position, possibly hundreds of pixels
+        // away. DWM reports *current* absolute screen coordinates. Only the
+        // non-client inset belongs in the permanent offset.
+        let current = rect_of(source).ok_or(Error::from(E_FAIL))?;
+        if (width(current), height(current)) != (width(b), height(b)) {
+            return Err(E_FAIL.into());
+        }
+        let visible = thumbnail_frame(source, current, size);
         let offset = POINT {
-            x: frame.left - b.left,
-            y: frame.top - b.top,
+            x: visible.left - current.left,
+            y: visible.top - current.top,
         };
+        let frame = at(b.left + offset.x, b.top + offset.y, w, h);
         let dpi = unsafe { GetDpiForWindow(source) }.max(96);
-        let pad = ((dpi as f32 / 96. * 54.) as i32)
+        let pad = ((dpi as f32 / 96. * [13., 21., 30.][env.strength.min(2) as usize]) as i32)
             .min(w / 5)
             .min(h / 4)
-            .clamp(8, 96);
-        let spring = Spring::new(frame, s, pad);
+            .clamp(8, 52);
+        let spring = Spring::sampled(frame, env.strength, pad, |k, t| env.plugins.sample(3, k, t));
         // Upload one blank backing surface. DWM keeps the actual window
         // content live and protected and shares all bands with one source.
         let (cw, ch) = (w + 2 * pad, h + 2 * pad);
         let mut blank = Dib::new(cw, ch)?;
-        for p in blank.pixels().as_chunks_mut::<4>().0 {
-            p[3] = 1;
-        }
-        blank.present(target.0, at(frame.left - pad, frame.top - pad, cw, ch))?;
+        // Fast memset, one upload per drag, no screen capture or image copies
+        // on subsequent frames. A nonzero alpha keeps DWM composition active.
+        blank.pixels().fill(1);
+        blank.present(target.0, at(visible.left - pad, visible.top - pad, cw, ch))?;
         drop(blank);
-        let count = (h / 6).clamp(12, 144);
+        let count = band_count(h);
         let mut bands = Vec::with_capacity(count as usize);
         bands.push(first);
         for _ in 1..count {
@@ -203,6 +234,8 @@ impl Mirror {
             band.src = at(0, y, w, (i as i32 + 1) * h / count - y);
         }
         Ok(Self {
+            lease: None,
+            source,
             bands,
             target,
             spring,
@@ -220,7 +253,7 @@ impl Mirror {
     }
     // The pointer can travel much faster than the spring simulation. Carry
     // the current image along on every position event, even between frames.
-    fn follow(&mut self, b: RECT) -> Result<()> {
+    fn follow(&mut self, b: RECT, show: bool) -> Result<()> {
         let p = POINT {
             x: b.left + self.offset.x - self.spring.margin,
             y: b.top + self.offset.y - self.spring.margin,
@@ -229,7 +262,7 @@ impl Mirror {
             return Ok(());
         }
         let mut flags = SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
-        if self.position.is_some() || TESTING.get() {
+        if self.position.is_some() || !show {
             flags |= SWP_NOZORDER;
         } else {
             flags |= SWP_SHOWWINDOW;
@@ -240,13 +273,18 @@ impl Mirror {
         self.position = Some(p);
         Ok(())
     }
-    fn update(&mut self, b: RECT, held: bool, s: &State, now: Instant) -> Result<bool> {
+    fn update(&mut self, b: RECT, held: bool, env: &Drag, now: Instant) -> Result<bool> {
+        if let Some(lease) = &mut self.lease {
+            lease.maintain(now)?;
+        }
+        if self.position.is_some() {
+            self.follow(b, true)?;
+        }
         if !self.resting
             && self
                 .last
                 .is_some_and(|t| now.saturating_duration_since(t) < FRAME)
         {
-            self.follow(b)?;
             return Ok(true);
         }
         let pad = self.spring.margin;
@@ -256,12 +294,11 @@ impl Mirror {
             width(b),
             height(b),
         );
-        let delta = self.spring.step(now, rc, |k, t| s.plugins.sample(3, k, t));
-        if delta.is_none() && !held {
-            return Ok(false);
-        }
+        let delta = self
+            .spring
+            .step(now, rc, |k, t| env.plugins.sample(3, k, t));
         if delta.is_none() && self.resting {
-            return Ok(true);
+            return Ok(held);
         }
         self.resting = delta.is_none();
         let delta = delta.unwrap_or_default();
@@ -281,7 +318,14 @@ impl Mirror {
                     &DWM_THUMBNAIL_PROPERTIES {
                         dwFlags: flags,
                         rcDestination: dst,
-                        rcSource: band.src,
+                        // The source RECT includes the invisible resize
+                        // border even when DWM reports the smaller visible size.
+                        rcSource: at(
+                            band.src.left + self.offset.x,
+                            band.src.top + self.offset.y,
+                            width(band.src),
+                            height(band.src),
+                        ),
                         fVisible: true.into(),
                         opacity: 255,
                         ..Default::default()
@@ -290,9 +334,37 @@ impl Mirror {
             }
             band.dst = dst;
         }
-        self.follow(b)?;
+        if self.position.is_none() {
+            let live = unsafe { IsWindowVisible(self.source) }.as_bool();
+            let still_dragging = || {
+                TESTING.get() || (unsafe { GetForegroundWindow() } == self.source && button_down())
+            };
+            if !TESTING.get() && (!live || !still_dragging()) {
+                return Ok(false);
+            }
+            if live {
+                self.lease = Some(opacity::Lease::prepare(self.source, env.controller)?);
+            }
+            // At setup the mouse may already have moved several hundred
+            // pixels. Re-read the authoritative bounds before showing.
+            let latest = if live {
+                rect_of(self.source).ok_or(Error::from(E_FAIL))?
+            } else {
+                b
+            };
+            if (width(latest), height(latest)) != (width(b), height(b)) {
+                return Err(E_FAIL.into());
+            }
+            if live && (!still_dragging() || !unsafe { IsWindowVisible(self.source) }.as_bool()) {
+                return Ok(false);
+            }
+            self.follow(latest, live)?;
+            if let Some(lease) = &self.lease {
+                lease.fade()?;
+            }
+        }
         self.last = Some(now);
-        Ok(true)
+        Ok(held || !self.resting)
     }
 }
 
@@ -302,8 +374,8 @@ fn eligible(h: HWND, rc: RECT, screens: &[Display]) -> bool {
             || !IsWindowVisible(h).as_bool()
             || IsIconic(h).as_bool()
             || IsZoomed(h).as_bool()
-            || width(rc) < 72
-            || height(rc) < 64
+            || !(72..=8192).contains(&width(rc))
+            || !(64..=8192).contains(&height(rc))
             || IsHungAppWindow(h).as_bool()
         {
             return false;
@@ -311,7 +383,7 @@ fn eligible(h: HWND, rc: RECT, screens: &[Display]) -> bool {
         let style = WINDOW_STYLE(GetWindowLongPtrW(h, GWL_STYLE) as u32);
         let ex = WINDOW_EX_STYLE(GetWindowLongPtrW(h, GWL_EXSTYLE) as u32);
         if style.contains(WS_CHILD)
-            || ex.contains(WS_EX_NOACTIVATE)
+            || !opacity::supported(h, ex)
             || screens.iter().any(|&d| fullscreen::covers(rc, d, style))
         {
             return false;
@@ -338,8 +410,38 @@ fn moved(before: RECT, b: RECT) -> bool {
         && (before.left != b.left || before.top != b.top)
 }
 
+fn button_down() -> bool {
+    unsafe {
+        let button = if GetSystemMetrics(SM_SWAPBUTTON) != 0 {
+            VK_RBUTTON
+        } else {
+            VK_LBUTTON
+        };
+        GetAsyncKeyState(button.0 as i32) < 0
+    }
+}
+fn likely_drag(h: HWND, b: RECT) -> bool {
+    if TESTING.get() {
+        return true;
+    }
+    // Native move/size and custom title bars can both use mouse capture.
+    let mut gui = GUITHREADINFO {
+        cbSize: size_of::<GUITHREADINFO>() as u32,
+        ..Default::default()
+    };
+    unsafe {
+        let tid = GetWindowThreadProcessId(h, None);
+        if GetGUIThreadInfo(tid, &mut gui).is_ok()
+            && (gui.hwndMoveSize == h || gui.hwndCapture == h)
+        {
+            return true;
+        }
+    }
+    let p = pointer();
+    (b.left - 12..b.right + 12).contains(&p.x) && (b.top - 12..b.bottom + 12).contains(&p.y)
+}
 #[derive(Default)]
-pub(in crate::host::session) struct Follower {
+struct Follower {
     target: HWND,
     pid: u32,
     hook: Option<Hook>,
@@ -349,7 +451,7 @@ pub(in crate::host::session) struct Follower {
     pressed: bool,
 }
 impl Follower {
-    pub(in crate::host::session) fn reset(&mut self) {
+    fn reset(&mut self) {
         *self = Self::default();
         DIRTY.set(HWND::default());
     }
@@ -366,16 +468,14 @@ impl Follower {
         }
         self.pid = pid;
         self.previous = rect_of(h);
-        self.hook = Hook::new(tid, pid);
+        self.hook = Hook::listen(
+            EVENT_OBJECT_LOCATIONCHANGE,
+            tid,
+            pid,
+            WINEVENT_SKIPOWNPROCESS,
+        );
     }
-    pub(in crate::host::session) fn tick(&mut self, s: &State, screens: &[Display], active: bool) {
-        if !active || !s.flexible() || TESTING.get() {
-            if !self.target.is_invalid() {
-                self.reset();
-            }
-            return;
-        }
-        let h = unsafe { GetForegroundWindow() };
+    fn tick(&mut self, env: &Drag, h: HWND, held: bool) {
         if self.target != h {
             self.watch(h);
         }
@@ -383,14 +483,6 @@ impl Follower {
             return;
         }
         let dirty = DIRTY.replace(HWND::default()) == h;
-        let held = unsafe {
-            let button = if GetSystemMetrics(SM_SWAPBUTTON) != 0 {
-                VK_RBUTTON
-            } else {
-                VK_LBUTTON
-            };
-            GetAsyncKeyState(button.0 as i32) < 0
-        };
         if !dirty && !held && !self.pressed && self.mirror.is_none() {
             return;
         }
@@ -403,17 +495,9 @@ impl Follower {
             self.reset();
             return;
         }
-        self.advance(h, rc, held, s, screens, Instant::now());
+        self.advance(h, rc, held, env, Instant::now());
     }
-    fn advance(
-        &mut self,
-        h: HWND,
-        rc: RECT,
-        held: bool,
-        s: &State,
-        screens: &[Display],
-        now: Instant,
-    ) {
+    fn advance(&mut self, h: HWND, rc: RECT, held: bool, env: &Drag, now: Instant) {
         let Some(prev) = self.previous.replace(rc) else {
             return;
         };
@@ -423,6 +507,7 @@ impl Follower {
         if width(prev) != width(rc) || height(prev) != height(rc) {
             // Resizing, snapping and changing DPI use the original compositor.
             self.mirror = None;
+            self.blocked = held;
             return;
         }
         if self.mirror.is_some()
@@ -434,14 +519,19 @@ impl Follower {
             return;
         }
         if self.mirror.is_none() {
-            if self.blocked || !held || !moved(prev, rc) || !eligible(h, rc, screens) {
+            if self.blocked
+                || !held
+                || !moved(prev, rc)
+                || !likely_drag(h, rc)
+                || !eligible(h, rc, env.screens)
+            {
                 return;
             }
-            self.mirror = Mirror::new(h, prev, s).ok();
+            self.mirror = Mirror::new(h, prev, env).ok();
             self.blocked = self.mirror.is_none();
         }
         if let Some(m) = &mut self.mirror {
-            match m.update(rc, held, s, now) {
+            match m.update(rc, held, env, now) {
                 Ok(true) => (),
                 Ok(false) => self.mirror = None,
                 Err(_) => {
@@ -451,15 +541,17 @@ impl Follower {
             }
         }
     }
-    pub(in crate::host::session) fn delay(&self) -> u32 {
+    fn delay(&self) -> u32 {
         if let Some(m) = &self.mirror
             && !m.resting
         {
             return m.last.map_or(1, |t| {
-                16u32.saturating_sub(t.elapsed().as_millis() as u32).max(1)
+                (FRAME.as_millis() as u32)
+                    .saturating_sub(t.elapsed().as_millis() as u32)
+                    .max(1)
             });
         }
-        if self.pressed { 32 } else { u32::MAX }
+        if self.pressed { 24 } else { u32::MAX }
     }
 }
 
@@ -472,7 +564,13 @@ pub(in crate::host::session) fn exercise(h: HWND, s: &State) -> TestResult<Strin
     let b = rect_of(h).ok_or("source bounds")?;
     let original = unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) };
     let start = Instant::now();
-    let mut m = Mirror::new(h, b, s)?;
+    let env = Drag {
+        controller: h,
+        plugins: &s.plugins,
+        strength: s.pref.jelly_strength,
+        screens: &[],
+    };
+    let mut m = Mirror::new(h, b, &env)?;
     let init = start.elapsed().as_secs_f32() * 1000.;
     let ids = m
         .bands
@@ -488,7 +586,7 @@ pub(in crate::host::session) fn exercise(h: HWND, s: &State) -> TestResult<Strin
     for i in 0..90 {
         let x = (i as f32 * 0.11).sin() * 210.;
         let y = (i as f32 * 0.1).cos() * 100.;
-        if !m.update(shifted(x as i32, y as i32), true, s, frame(i))? {
+        if !m.update(shifted(x as i32, y as i32), true, &env, frame(i))? {
             return Err("drag expired early".into());
         }
         for pair in m.bands.windows(2) {
@@ -498,11 +596,11 @@ pub(in crate::host::session) fn exercise(h: HWND, s: &State) -> TestResult<Strin
         }
     }
     let ms = began.elapsed().as_secs_f32() * 1000. / 90.;
-    m.update(b, true, s, frame(91))?;
-    if !m.update(b, true, s, frame(150))? || !m.resting {
+    m.update(b, true, &env, frame(91))?;
+    if !m.update(b, true, &env, frame(150))? || !m.resting {
         return Err("did not park while held".into());
     }
-    if !m.update(shifted(-130, 32), true, s, frame(151))? || m.resting {
+    if !m.update(shifted(-130, 32), true, &env, frame(151))? || m.resting {
         return Err("no restart".into());
     }
     if m.bands[0].dst.left == m.bands.last().unwrap().dst.left
@@ -510,7 +608,7 @@ pub(in crate::host::session) fn exercise(h: HWND, s: &State) -> TestResult<Strin
     {
         return Err("no deformation".into());
     }
-    if m.update(shifted(-130, 32), false, s, frame(220))? {
+    if m.update(shifted(-130, 32), false, &env, frame(220))? {
         return Err("did not settle".into());
     }
     let dest = m.target.0;
@@ -529,26 +627,42 @@ pub(in crate::host::session) fn exercise(h: HWND, s: &State) -> TestResult<Strin
 mod tests {
     use super::*;
     #[test]
+    fn keep_dialog_edges_smooth() {
+        assert_eq!(band_count(277), band_count(830));
+        assert_eq!(band_count(2160), 32);
+    }
+    #[test]
     fn no_gaps_at_negative_origin_or_high_dpi() {
-        for h in [97, 410, 1080, 2160] {
-            let pad = 55;
+        for h in [64, 97, 129, 277, 410, 1080, 2160] {
+            assert!(band_count(h) <= 32);
+            let pad = (h / 4).min(52);
             let weights = (0..h)
                 .map(|y| {
                     let x = y as f32 / h as f32;
                     (x * x, x)
                 })
                 .collect::<Vec<_>>();
-            for delta in [(0., 0.), (55., 55.), (-55., -55.), (-29., 51.), (17., -5.)] {
+            for delta in [
+                (0f32, 0f32),
+                (55., 55.),
+                (-55., -55.),
+                (-29., 51.),
+                (17., -5.),
+            ] {
                 let mut bottom = None;
-                for i in 0..72 {
-                    let y = i * h / 72;
-                    let src = at(0, y, 1311, (i + 1) * h / 72 - y);
+                let count = band_count(h);
+                let delta = (
+                    delta.0.clamp(-(pad as f32), pad as f32),
+                    delta.1.clamp(-(pad as f32), pad as f32),
+                );
+                for i in 0..count {
+                    let y = i * h / count;
+                    let src = at(0, y, 1311, (i + 1) * h / count - y);
                     let dst = destination(src, pad, &weights, delta);
                     assert!(
                         dst.left >= 0
                             && dst.right <= src.right + pad * 2
-                            && dst.left <= pad
-                            && dst.right >= src.right + pad
+                            && width(dst) == width(src)
                     );
                     assert!(dst.top >= 0 && dst.bottom <= h + 2 * pad && height(dst) > 0);
                     if let Some(last) = bottom {
@@ -619,8 +733,28 @@ mod process_check {
                 )?;
                 let _ = UpdateWindow(h.0);
             }
+            // Keep processing synchronous style notifications as a real
+            // Windows drag loop does. Sleeping for 14 ms here twice adds
+            // two artificial frames to the startup timing. Keep the slow
+            // variant to exercise a deliberately unresponsive source too.
             messages();
-            std::thread::sleep(Duration::from_millis(14));
+            let period = Duration::from_millis(14);
+            if std::env::var_os("LUMA_TEST_SLOW_PUMP").is_some() {
+                std::thread::sleep(period);
+            } else {
+                let stamp = Instant::now();
+                while let Some(left) = period.checked_sub(stamp.elapsed()) {
+                    unsafe {
+                        MsgWaitForMultipleObjectsEx(
+                            None,
+                            left.as_millis().max(1) as u32,
+                            QS_ALLINPUT,
+                            MWMO_INPUTAVAILABLE,
+                        );
+                    }
+                    messages();
+                }
+            }
         }
         Ok(())
     }
@@ -658,6 +792,27 @@ mod process_check {
             }
             std::thread::sleep(Duration::from_millis(10));
         };
+        let original = unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) };
+        eprintln!(
+            "initial class={:X} ex={original:X} supported={} eligible={}",
+            unsafe { GetClassLongPtrW(h, GCL_STYLE) },
+            opacity::supported(h, WINDOW_EX_STYLE(original as u32)),
+            eligible(h, rect_of(h).unwrap(), &[])
+        );
+        // Simulate a lost renderer. The guard must release only our marker,
+        // including when the actual source belongs to a second process.
+        let lease = opacity::Lease::prepare(h, _controller.0)?;
+        lease.fade()?;
+        opacity::recover(std::process::id().wrapping_add(1));
+        assert_ne!(unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) }, original);
+        opacity::recover(std::process::id());
+        assert_eq!(unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) }, original);
+        drop(lease);
+        if std::env::var_os("LUMA_TEST_JELLY_WORKER").is_some() {
+            worker::check(_controller.0, h, child.id(), original)?;
+            assert!(child.wait()?.success());
+            return Ok(());
+        }
         let mut follow = Follower::default();
         follow.watch(h);
         assert!(follow.hook.is_some());
@@ -668,15 +823,32 @@ mod process_check {
         let mut source_width = 0;
         let mut source_height = 0;
         let mut count = 0;
+        let mut timed = Vec::new();
+        let mut first = Duration::ZERO;
         while start.elapsed().as_secs() < 6 && child.try_wait()?.is_none() {
             messages();
             if DIRTY.replace(HWND::default()) == h {
                 events += 1;
             }
             if let Some(rc) = rect_of(h) {
-                follow.advance(h, rc, true, &s, &[], Instant::now());
+                let env = Drag {
+                    controller: _controller.0,
+                    plugins: &s.plugins,
+                    strength: s.pref.jelly_strength,
+                    screens: &[],
+                };
+                let began = Instant::now();
+                follow.advance(h, rc, true, &env, began);
                 if let Some(m) = &follow.mirror {
+                    let spent = began.elapsed();
+                    if shown == 0 {
+                        first = spent;
+                    } else if m.last == Some(began) {
+                        timed.push(spent);
+                    }
                     assert!(m.position.is_some());
+                    assert!(m.lease.is_some());
+                    assert!(m.bands.len() <= 32);
                     let target = m.target.0;
                     if let Some(old) = seen {
                         assert_eq!(old, target, "overlay was replaced mid-drag");
@@ -690,6 +862,7 @@ mod process_check {
                 }
                 if height(rc) == 890 && seen.is_some() {
                     assert!(follow.mirror.is_none(), "stretch during resize");
+                    assert_eq!(unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) }, original);
                     resized = true;
                 }
             }
@@ -700,6 +873,15 @@ mod process_check {
             "Cross-process movement: {events} event batches, {shown} samples, {source_width}x{source_height}, {count} bands"
         );
         assert!(events > 4 && shown > 8 && resized);
+        timed.sort();
+        assert!(timed.len() >= 8);
+        eprintln!(
+            "CPU-side submission, first {first:?}, {} frames, mean {:?}, p95 {:?}, max {:?}",
+            timed.len(),
+            timed.iter().sum::<Duration>() / timed.len() as u32,
+            timed[timed.len() * 95 / 100],
+            timed.last().unwrap()
+        );
         assert_eq!((source_width, source_height), (1200, 830));
         follow.reset();
         assert!(!unsafe { IsWindow(Some(seen.unwrap())) }.as_bool());

@@ -219,6 +219,10 @@ pub(super) struct Dib {
     h: i32,
 }
 impl Dib {
+    #[cfg(test)]
+    pub(super) fn test_dc(&self) -> HDC {
+        self.dc
+    }
     pub(super) fn new(w: i32, h: i32) -> Result<Self> {
         if w <= 0 || h <= 0 || w as i64 * h as i64 > 100_000_000 {
             return Err(E_INVALIDARG.into());

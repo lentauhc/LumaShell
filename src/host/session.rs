@@ -237,7 +237,7 @@ struct Session {
     target: usize,
     drag: Option<Drag>,
     motion: Option<motion::Effect>,
-    jelly: motion::native::Follower,
+    jelly: motion::native::Worker,
     keys: Option<keys::Keys>,
     guard: Option<rescue::Guard>,
     router: routing::Router,
@@ -998,9 +998,14 @@ impl Session {
         }
         drew |= self.motion_frame();
         self.jelly.tick(
+            self.host.hwnd,
             &self.host.state,
             &self.screens,
-            self.panel == Panel::Closed && self.drag.is_none() && self.motion.is_none(),
+            self.panel == Panel::Closed
+                && self.drag.is_none()
+                && self.motion.is_none()
+                && self.guard.is_some()
+                && !self.host.done,
         );
         if drew {
             self.last_frame = Instant::now();
@@ -1396,12 +1401,7 @@ impl Session {
             225
         };
         unsafe {
-            MsgWaitForMultipleObjectsEx(
-                None,
-                timeout.min(self.jelly.delay()),
-                QS_ALLINPUT,
-                MWMO_INPUTAVAILABLE,
-            );
+            MsgWaitForMultipleObjectsEx(None, timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
         }
     }
 }
