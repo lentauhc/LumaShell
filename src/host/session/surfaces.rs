@@ -392,6 +392,83 @@ impl Motion {
         self.items.clone_from(&s.dock_items);
     }
 }
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Backdrop {
+    #[default]
+    Opaque,
+    Clear,
+    Frosted(bool),
+}
+
+impl Backdrop {
+    fn for_client(s: &State) -> Self {
+        if !s.pref.style.glass_windows || s.glass().is_none() {
+            Self::Opaque
+        } else if s.pref.style.finish == 1 {
+            Self::Frosted(s.dark())
+        } else {
+            Self::Clear
+        }
+    }
+
+    fn apply(self, hwnd: HWND, old: Self) -> bool {
+        // DWM composites the actual windows below us. No screenshots, window
+        // enumeration or polling, even if the background is playing video.
+        unsafe {
+            if matches!(old, Self::Frosted(_)) || matches!(self, Self::Frosted(_)) {
+                let acrylic = matches!(self, Self::Frosted(_));
+                let dark = BOOL::from(matches!(self, Self::Frosted(true)));
+                let kind = if acrylic {
+                    DWMSBT_TRANSIENTWINDOW
+                } else {
+                    DWMSBT_NONE
+                };
+                // On older systems the optional acrylic is unavailable;
+                // premultiplied transparency still works.
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_USE_IMMERSIVE_DARK_MODE,
+                    (&dark as *const BOOL).cast(),
+                    size_of::<BOOL>() as u32,
+                );
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_SYSTEMBACKDROP_TYPE,
+                    (&kind as *const DWM_SYSTEMBACKDROP_TYPE).cast(),
+                    size_of::<DWM_SYSTEMBACKDROP_TYPE>() as u32,
+                );
+            }
+            if self == Self::Opaque {
+                let _ = DwmEnableBlurBehindWindow(
+                    hwnd,
+                    &DWM_BLURBEHIND {
+                        dwFlags: DWM_BB_ENABLE,
+                        ..Default::default()
+                    },
+                );
+                return false;
+            }
+            // Put the legacy blur region outside the client. This enables
+            // per-pixel alpha without applying a wash to the whole rectangle.
+            let region = CreateRectRgn(0, 0, -1, -1);
+            if region.is_invalid() {
+                return false;
+            }
+            let result = DwmEnableBlurBehindWindow(
+                hwnd,
+                &DWM_BLURBEHIND {
+                    dwFlags: DWM_BB_ENABLE | DWM_BB_BLURREGION,
+                    fEnable: BOOL(1),
+                    hRgnBlur: region,
+                    ..Default::default()
+                },
+            );
+            let _ = DeleteObject(region.into());
+            result.is_ok()
+        }
+    }
+}
+
 pub(super) struct View {
     pub hwnd: HWND,
     pub role: Role,
@@ -405,6 +482,7 @@ pub(super) struct View {
     pub visible: bool,
     pub minimized: bool,
     pub canvas: Canvas,
+    backdrop: Backdrop,
     art: Art,
     dib: Option<Dib>,
     map: Map,
@@ -517,6 +595,8 @@ impl View {
                 Canvas::launcher(device, hwnd, w as u32, h as u32)?
             } else if layer {
                 Canvas::new(None, w as u32, h as u32)?
+            } else if role.client().is_some() {
+                Canvas::client(hwnd, w as u32, h as u32)?
             } else {
                 Canvas::shell(hwnd, w as u32, h as u32)?
             };
@@ -546,6 +626,7 @@ impl View {
             visible: false,
             minimized: false,
             canvas,
+            backdrop: Backdrop::Opaque,
             art,
             dib,
             map: Map::default(),
@@ -700,6 +781,14 @@ impl View {
         Ok(())
     }
     pub fn paint(&mut self, s: &mut State, d: Display, src: &Art) -> Result<()> {
+        if self.role.client().is_some() {
+            let next = Backdrop::for_client(s);
+            if self.backdrop != next {
+                self.canvas.live_backdrop =
+                    self.canvas.supports_alpha() && next.apply(self.hwnd, self.backdrop);
+                self.backdrop = next;
+            }
+        }
         if self.art.outdated(src) {
             self.art = Self::art_for(self.role, src, &self.canvas)?;
         }
@@ -939,6 +1028,112 @@ impl View {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "brief non-activating Finder and colour patch on an interactive Windows desktop"]
+    fn native_client_restore_and_live_glass() -> TestResult {
+        let _apt = platform::Apartment::new()?;
+        TESTING.set(true);
+        let owner = controller(true)?;
+        let mut s = crate::showcase::fixture();
+        s.shell = true;
+        s.demo = false;
+        s.pref.scale = 0.8;
+        s.pref.theme = 1;
+        s.material = Some(crate::glass::Pack::fixture());
+        let d = Display {
+            rect: at(0, 0, 1024, 768),
+            dpi: 96,
+            primary: true,
+        };
+        d.apply(&mut s);
+        s.open_win(Finder);
+        let art = Art::new(&Canvas::new(None, 32, 32)?, 0, "")?;
+        let mut v = View::create(Client(Finder), 0, d, &s, &art, &mut Default::default())?;
+        let h = v.hwnd;
+        let b = v.rc;
+        unsafe {
+            let flags = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+            SetWindowLongPtrW(h, GWL_EXSTYLE, flags.0 as isize);
+            let bg = CreateWindowExW(
+                flags,
+                PANEL_CLASS,
+                w!(""),
+                WS_POPUP,
+                b.left,
+                b.top,
+                width(b),
+                height(b),
+                None,
+                None,
+                Some(GetModuleHandleW(None)?.into()),
+                None,
+            )?;
+            let patch = Canvas::shell(bg, width(b) as u32, height(b) as u32)?;
+            for hwnd in [bg, h] {
+                SetWindowPos(
+                    hwnd,
+                    Some(HWND_TOPMOST),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOMOVE | SWP_SHOWWINDOW,
+                )?;
+            }
+            let sample = |color| -> Result<u32> {
+                patch.begin(1.);
+                patch.rect(r(0., 0., width(b) as f32, height(b) as f32), rgb(color));
+                patch.end()?;
+                for _ in 0..5 {
+                    DwmFlush()?;
+                }
+                let dc = GetDC(None);
+                let pixel = GetPixel(dc, b.left + 18, b.bottom - 30).0;
+                ReleaseDC(None, dc);
+                Ok(pixel)
+            };
+            for enabled in [false, true, false] {
+                s.pref.style.enabled = enabled;
+                v.paint(&mut s, d, &art)?;
+                let _ = ShowWindow(h, SW_SHOWMINNOACTIVE);
+                assert!(IsIconic(h).as_bool());
+                let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
+                assert!(!IsIconic(h).as_bool());
+                assert_eq!(fullscreen::client_rect(h), Some(b));
+                v.paint(&mut s, d, &art)?;
+                DwmFlush()?;
+                let edge = || {
+                    let dc = GetWindowDC(Some(h));
+                    let pixels = [(3, 90), (100, 3), (width(b) - 4, 90), (100, height(b) - 4)]
+                        .map(|(x, y)| GetPixel(dc, x, y).0);
+                    ReleaseDC(Some(h), dc);
+                    pixels
+                };
+                let before = edge();
+                for active in [0, 1] {
+                    SendMessageW(h, WM_NCACTIVATE, Some(WPARAM(active)), Some(LPARAM(0)));
+                    SendMessageW(h, WM_NCPAINT, Some(WPARAM(1)), Some(LPARAM(0)));
+                    assert_eq!(edge(), before, "Windows painted over the client");
+                }
+                // Only the backing window changes between samples.
+                let red = sample(0xff0000)?;
+                let blue = sample(0x0000ff)?;
+                if enabled {
+                    assert!(
+                        (red & 255) > (blue & 255) + 30 && (blue >> 16) > (red >> 16) + 30,
+                        "background not visible: {red:x} {blue:x}"
+                    );
+                } else {
+                    assert_eq!(red, blue);
+                }
+            }
+            DestroyWindow(bg)?;
+            DestroyWindow(owner)?;
+        }
+        Ok(())
+    }
+
     #[test]
     fn retained_layers_cover_all_scales_and_orientations() {
         let mut s = crate::showcase::fixture();

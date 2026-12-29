@@ -1,6 +1,5 @@
-//! Liquid Glass draws in the same coordinate space as the desktop.
-//! The wallpaper provides a privacy-safe backdrop, including under native
-//! clients. The lens and wallpaper texture are cached per render target.
+//! Native alpha surfaces let the compositor supply the live scene. Desktop
+//! widgets, previews and opaque targets still sample the wallpaper texture.
 use super::*;
 use crate::glass::{Pack, SIDE};
 
@@ -15,6 +14,13 @@ pub(super) enum Surface {
 }
 
 impl Ui<'_> {
+    pub(super) fn live_glass(&self, surface: Surface) -> bool {
+        self.s.shell
+            && !self.s.demo
+            && self.c.live_backdrop
+            && !matches!(surface, Surface::Widget)
+            && self.material(surface).is_some()
+    }
     pub(super) fn material(&self, surface: Surface) -> Option<&Pack> {
         let st = &self.s.pref.style;
         let on = match surface {
@@ -152,7 +158,17 @@ impl Ui<'_> {
         let animated = s.wall_meta.is_some_and(|m| m.3);
         let clarity = effect.clarity * s.pref.glass;
         let backing = if dark { rgb(0x10131f) } else { rgb(0xf7faff) };
-        let body = if reading {
+        let live = self.live_glass(surface);
+        let body = if live && reading {
+            let transmission = if style.contrast {
+                0.12
+            } else if matches!(surface, Surface::Window) {
+                0.73
+            } else {
+                0.51
+            };
+            1. - transmission * clarity
+        } else if reading {
             if style.contrast {
                 0.91
             } else {
@@ -163,7 +179,9 @@ impl Ui<'_> {
         } else {
             0.38 - 0.34 * clarity
         };
-        let opacity = if reading {
+        let opacity = if live {
+            0.
+        } else if reading {
             0.78 + 0.22 * effect.frost
         } else if animated {
             0.
@@ -198,6 +216,21 @@ impl Ui<'_> {
             c.unmask();
         }
         c.round(b, rad, backing.mix(self.p.tint, effect.tint * 0.45).a(body));
+        if live && effect.lens > 0. {
+            // The compositor owns the background pixels. Model the optical
+            // falloff at the edge without substituting a strip of wallpaper.
+            let step = 1. / s.scale.max(0.7);
+            for (i, &bend) in pack.bend().iter().enumerate() {
+                let inset = (i as f32 + 0.5) * step;
+                let alpha = 0.12 * effect.lens * (bend as f32 / 255.);
+                c.rim(
+                    b.inset(inset),
+                    (rad - inset).max(0.),
+                    self.p.tint.mix(WHITE, 0.55).a(alpha),
+                    step,
+                );
+            }
+        }
         if effect.shine > 0. {
             let spec = effect.shine;
             c.linear(

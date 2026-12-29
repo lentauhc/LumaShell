@@ -46,6 +46,7 @@ pub struct TextRun {
 #[derive(PartialEq, Eq, Hash)]
 struct CacheKey(String, u32, u32, Face, bool);
 pub struct Canvas {
+    pub live_backdrop: bool,
     fac: ID2D1Factory,
     dw: IDWriteFactory,
     target: ID2D1RenderTarget,
@@ -80,12 +81,37 @@ fn format(alpha: D2D1_ALPHA_MODE) -> D2D1_PIXEL_FORMAT {
 }
 impl Canvas {
     pub fn new(hwnd: Option<HWND>, width: u32, height: u32) -> Result<Self> {
-        Self::create(hwnd, width, height, D2D1_PRESENT_OPTIONS_NONE)
+        Self::create(
+            hwnd,
+            width,
+            height,
+            D2D1_PRESENT_OPTIONS_NONE,
+            D2D1_ALPHA_MODE_IGNORE,
+        )
     }
     // In shell mode one UI thread paints several independent HWNDs. Don't
     // wait for a separate monitor refresh for each client and desktop.
     pub fn shell(hwnd: HWND, width: u32, height: u32) -> Result<Self> {
-        Self::create(Some(hwnd), width, height, D2D1_PRESENT_OPTIONS_IMMEDIATELY)
+        Self::create(
+            Some(hwnd),
+            width,
+            height,
+            D2D1_PRESENT_OPTIONS_IMMEDIATELY,
+            D2D1_ALPHA_MODE_IGNORE,
+        )
+    }
+    pub fn client(hwnd: HWND, width: u32, height: u32) -> Result<Self> {
+        Self::create(
+            Some(hwnd),
+            width,
+            height,
+            D2D1_PRESENT_OPTIONS_IMMEDIATELY,
+            D2D1_ALPHA_MODE_PREMULTIPLIED,
+        )
+        .or_else(|_| Self::shell(hwnd, width, height))
+    }
+    pub fn supports_alpha(&self) -> bool {
+        unsafe { self.target.GetPixelFormat().alphaMode == D2D1_ALPHA_MODE_PREMULTIPLIED }
     }
     pub fn launcher(
         cache: &mut LauncherDevice,
@@ -109,6 +135,7 @@ impl Canvas {
         width: u32,
         height: u32,
         present: D2D1_PRESENT_OPTIONS,
+        alpha: D2D1_ALPHA_MODE,
     ) -> Result<Self> {
         unsafe {
             let fac: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
@@ -117,7 +144,7 @@ impl Canvas {
             let target: ID2D1RenderTarget = if let Some(hwnd) = hwnd {
                 let h = fac.CreateHwndRenderTarget(
                     &D2D1_RENDER_TARGET_PROPERTIES {
-                        pixelFormat: format(D2D1_ALPHA_MODE_IGNORE),
+                        pixelFormat: format(alpha),
                         dpiX: 96.,
                         dpiY: 96.,
                         ..Default::default()
@@ -167,6 +194,9 @@ impl Canvas {
             target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
             let brush = target.CreateSolidColorBrush(&BLACK.native(), None)?;
             Ok(Self {
+                // Layered windows and DirectComposition already carry alpha.
+                // Native clients opt in once DWM accepts their backing store.
+                live_backdrop: hardware.is_none(),
                 fac,
                 dw,
                 target,

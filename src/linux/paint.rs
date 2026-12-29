@@ -103,6 +103,7 @@ impl TextRun {
 struct CacheKey(String, u32, u32, Face, bool);
 
 pub struct Canvas {
+    pub live_backdrop: bool,
     pub surface: ImageSurface,
     ctx: Context,
     scale: Cell<f32>,
@@ -130,6 +131,7 @@ impl Canvas {
         let text = pangocairo::functions::create_context(&ctx);
         text.set_round_glyph_positions(false);
         Ok(Self {
+            live_backdrop: false,
             surface,
             ctx,
             scale: Cell::new(1.),

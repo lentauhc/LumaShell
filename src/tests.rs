@@ -1251,6 +1251,46 @@ fn dock_custom_layout_and_fixed_icon_combinations() {
     }
 }
 #[test]
+fn native_glass_uses_alpha_and_respects_window_toggle() {
+    #[cfg(windows)]
+    let _apt = platform::Apartment::new().unwrap();
+    let mut c = Canvas::new(None, 900, 600).unwrap();
+    let art = Art::new(&c, 0, "").unwrap();
+    let mut s = fixture();
+    s.resize(900, 600);
+    s.shell = true;
+    s.demo = false;
+    s.material = Some(crate::glass::Pack::fixture());
+    s.pref.style.enabled = true;
+    s.open_win(Finder);
+    let paint = |s: &mut State, c: &Canvas| {
+        c.begin(s.scale);
+        ui::scene(s, c, &art, ui::Scene::Client(Finder));
+        c.end().unwrap();
+        let mut pixels = vec![0; 900 * 600 * 4];
+        c.copy_bgra(&mut pixels).unwrap();
+        pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| p[3] < 245)
+            .count()
+    };
+    c.live_backdrop = false;
+    assert_eq!(paint(&mut s, &c), 0);
+    c.live_backdrop = true;
+    for finish in 0..=2 {
+        s.pref.style.finish = finish;
+        assert!(paint(&mut s, &c) > 900 * 600 / 2);
+    }
+    s.pref.style.glass_windows = false;
+    assert_eq!(paint(&mut s, &c), 0);
+    s.pref.style.glass_windows = true;
+    s.pref.glass = 0.;
+    assert!(paint(&mut s, &c) < 100);
+}
+
+#[test]
 fn glass_surfaces_render_and_use_correct_hit_targets() {
     #[cfg(windows)]
     let _apt = platform::Apartment::new().unwrap();

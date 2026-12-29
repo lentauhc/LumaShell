@@ -140,7 +140,11 @@ pub fn scene(s: &mut State, c: &Canvas, art: &Art, scene: Scene) {
                 .cloned()
             {
                 win.b = s.screen;
-                c.rect(s.screen, u.p.base);
+                if u.live_glass(Surface::Window) {
+                    c.clear_alpha();
+                } else {
+                    c.rect(s.screen, u.p.base);
+                }
                 u.window(&win);
             }
         }

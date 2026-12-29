@@ -581,6 +581,9 @@ impl View {
             s.advance();
         }
         self.animating = s.animating;
+        // Without a compositor, transparent ARGB pixels would appear black.
+        self.canvas.live_backdrop = gdk::Screen::default().is_some_and(|s| s.is_composited())
+            && self.win.visual().is_some_and(|visual| visual.depth() == 32);
         let c = &self.canvas;
         let origin = d.local(self.rect.left, self.rect.top, s.scale);
         s.surface_origin = origin;

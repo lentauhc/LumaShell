@@ -9,8 +9,16 @@ impl Ui<'_> {
         } else {
             ease(s.panel_since.elapsed().as_secs_f32() / 0.23)
         };
-        c.cover(&self.art.frost, s.screen, 0., 0.94 * p);
-        c.rect(s.screen, rgb(0x11101f).a(0.34 * p));
+        if self.live_glass(Surface::Search) {
+            let transmission = if s.pref.style.contrast { 0.08 } else { 0.29 };
+            c.rect(
+                s.screen,
+                rgb(0x11101f).a((1. - transmission * s.pref.glass) * p),
+            );
+        } else {
+            c.cover(&self.art.frost, s.screen, 0., 0.94 * p);
+            c.rect(s.screen, rgb(0x11101f).a(0.34 * p));
+        }
         self.region(s.screen, Act::Dismiss);
     }
     pub(super) fn launchpad(&self) {

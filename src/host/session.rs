@@ -80,11 +80,17 @@ unsafe extern "system" fn session_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 }
                 return LRESULT(0);
             }
-            WM_NCCALCSIZE if GetWindowLongPtrW(h, GWL_STYLE) & WS_THICKFRAME.0 as isize != 0 => {
-                return LRESULT(0);
-            }
-            WM_NCHITTEST if GetWindowLongPtrW(h, GWL_STYLE) & WS_THICKFRAME.0 as isize != 0 => {
-                return LRESULT(HTCLIENT as isize);
+            // Resizable clients draw all the way to the window edge. Keep the
+            // sizing style, but never let Windows paint a second frame over
+            // the client on restore. -1 updates activation without repainting.
+            WM_NCCALCSIZE | WM_NCHITTEST | WM_NCPAINT | WM_NCACTIVATE
+                if GetWindowLongPtrW(h, GWL_STYLE) & WS_THICKFRAME.0 as isize != 0 =>
+            {
+                return match msg {
+                    WM_NCHITTEST => LRESULT(HTCLIENT as isize),
+                    WM_NCACTIVATE => DefWindowProcW(h, msg, wp, LPARAM(-1)),
+                    _ => LRESULT(0),
+                };
             }
             WM_ACTIVATE => {
                 enqueue(h, Event::Active(wp.0 & 0xffff != WA_INACTIVE as usize));
@@ -973,6 +979,9 @@ impl Session {
                     let Some(w) = state.win(a) else { continue };
                     if v.minimized != w.minimized {
                         v.minimized = w.minimized;
+                        // Restore can discard the HWND backing pixels without
+                        // changing the client size or sending another WM_PAINT.
+                        v.render |= !w.minimized;
                         if !TESTING.get() && unsafe { IsIconic(v.hwnd) }.as_bool() != w.minimized {
                             unsafe {
                                 let _ = ShowWindow(
