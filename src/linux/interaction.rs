@@ -59,6 +59,7 @@ impl Host {
                     s.open(f.path.to_string_lossy().to_string());
                 }
             }
+            Command::ImportGlass(p) => s.import_glass(&p),
             Command::SetWallpaper(p) if p.is_file() => s.effects.push(Effect::MediaWall(p)),
             Command::Launcher => s.dispatch(Act::Panel(Panel::Launchpad), Rect::default()),
             Command::Center => {
@@ -402,7 +403,8 @@ impl Host {
         }
         if active_event {
             v.dirty = true;
-            self.render = true;
+            // A page turn or a keystroke does not invalidate the other monitors.
+            self.render |= v.role != Overlay || panel != Panel::Launchpad || panel != s.panel;
         }
         v.finish(s);
         Ok(())

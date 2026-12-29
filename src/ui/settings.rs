@@ -13,7 +13,7 @@ impl Ui<'_> {
             self.t("Поиск", "Search"),
             true,
         );
-        let sideview = side.sub(0., 97., sw, b.h - 102.);
+        let sideview = side.sub(0., 97., sw, b.h - 151.);
         let q = s.settings.filter.trim().to_lowercase();
         let offset = s.offset(Scroll::Side);
         let mut y = sideview.y - offset;
@@ -106,6 +106,32 @@ impl Ui<'_> {
             }
         });
         self.scrollable(sideview, Scroll::Side, y - sideview.y + offset + 16.);
+        // Keep the exit action reachable even while scrolling or filtering the list.
+        let exit = side.sub(10., b.h - 44., sw - 20., 34.);
+        let hot = self.over(exit, Act::Quit);
+        c.rect(exit.row(-6., 1.).pad(4., 0.), p.sub.a(0.21));
+        c.round(exit, 10., if hot { rgb(0xff544b).a(0.16) } else { p.hover });
+        let ink = if hot {
+            if p.dark { rgb(0xff8981) } else { rgb(0xb22119) }
+        } else {
+            p.ink
+        };
+        let x = exit.x + 18.;
+        let cy = exit.cy();
+        let line = |a, b, d, e| c.line(pt(x + a, cy + b), pt(x + d, cy + e), ink, 1.6);
+        line(0., -7., -6., -7.);
+        line(-6., -7., -6., 7.);
+        line(-6., 7., 0., 7.);
+        line(-2., 0., 8., 0.);
+        line(4., -4., 8., 0.);
+        line(4., 4., 8., 0.);
+        c.strong(
+            self.t("Выйти из Luma", "Quit Luma"),
+            exit.sub(36., 0., exit.w - 39., exit.h),
+            14.,
+            ink,
+        );
+        self.region(exit, Act::Quit);
         let main = b.sub(sw, 0., b.w - sw, b.h);
         let nav = main.sub(18., 14., 70., 33.);
         self.pill(nav);
@@ -167,6 +193,7 @@ impl Ui<'_> {
         let p = &self.p;
         let v = b.centered(37., 22.);
         c.round(v, 12., if on { p.tint } else { p.ink.a(0.21) });
+        self.glass_control(v, 11.);
         c.rim(v, 12., BLACK.a(0.045), 0.85);
         let knob = v.sub(if on { 16.5 } else { 1.5 }, 1.5, 19., 19.);
         c.shadow(knob, 10., 2.7, 1., 0.19);
@@ -290,7 +317,7 @@ impl Rows<'_, '_> {
                     format!("{:.0}", (v + 1.) * 250.)
                 }
                 Slide::Input(_) => format!("{v:.0}"),
-                Slide::Size => format!("{v:.0} px"),
+                Slide::Size | Slide::DockMargin => format!("{v:.0} px"),
                 _ => format!("{:.0}%", v * 100.),
             }
         });
@@ -507,6 +534,304 @@ impl Rows<'_, '_> {
             "Wallpapers apply to Luma only. Choose any supported image on your PC.",
         ));
     }
+    fn options(&mut self, label: &str, opts: &[(&str, Act)], selected: usize) {
+        let u = self.u;
+        let narrow = self.w < 466.;
+        let h = if narrow { 79. } else { 51. };
+        let b = self.take(h, 11.);
+        u.card(b);
+        let width = if narrow {
+            self.w - 24.
+        } else {
+            (self.w * 0.62).clamp(290., 410.)
+        };
+        let area = if narrow {
+            b.sub(12., 36., width, 32.)
+        } else {
+            b.sub(b.w - width - 12., 9., width, 32.)
+        };
+        u.c.txt(
+            label,
+            if narrow {
+                b.sub(15., 1., b.w - 30., 34.)
+            } else {
+                b.sub(15., 0., b.w - width - 32., b.h)
+            },
+            14.,
+            u.p.ink,
+        );
+        u.segment(area, opts, selected)
+    }
+    fn glass_options(&mut self) {
+        let u = self.u;
+        let c = u.c;
+        let s = u.s;
+        let st = &s.pref.style;
+        let t = |ru, en| u.t(ru, en);
+        let active = s.glass().is_some();
+        let b = self.take(116., 14.);
+        c.cover(&u.art.wall, b, 18., 1.);
+        c.linear(
+            b,
+            18.,
+            pt(b.x, b.cy()),
+            pt(b.end(), b.cy()),
+            rgb(0x101a35).a(0.80),
+            rgb(0x141733).a(0.24),
+        );
+        let logo = b.sub(17., 29., 58., 58.);
+        c.gradient(logo, 17., rgb(0x91eaff), rgb(0x5065e3));
+        c.mask(logo, 17., 1.);
+        for (dx, dy, radius) in [(13., 23., 17.), (36., 40., 22.)] {
+            let v = logo
+                .sub(dx, dy, radius, radius)
+                .centered(2. * radius, 2. * radius);
+            c.gradient(v, radius, WHITE.a(0.78), rgb(0x9c5be7).a(0.42));
+            c.rim(v, radius, WHITE.a(0.86), 1.);
+        }
+        c.unmask();
+        c.rim(logo.inset(0.55), 16.5, WHITE.a(0.75), 1.);
+        let button = b.sub(b.w - 130., 41., 114., 34.);
+        let title = b.sub(89., 21., b.w - 225., 30.);
+        c.strong("Liquid Glass", title, 19., WHITE);
+        let label = if active {
+            t("Отключить", "Disable")
+        } else if s.material.is_some() {
+            t("Применить", "Apply")
+        } else {
+            t("Из файла…", "From file…")
+        };
+        let desc = if s.material.is_none() {
+            t("Выберите файл LumaGlass.luma", "Choose LumaGlass.luma")
+        } else {
+            t(
+                "Стекло, блики и преломление света",
+                "Glass, highlights and refraction",
+            )
+        };
+        let text = c.run(desc, 13., Normal, title.w.max(60.), true);
+        c.place(&text, pt(title.x, b.y + 55.), WHITE.a(0.91));
+        c.round(
+            button,
+            17.,
+            WHITE.a(if u.hot(Act::GlassPlugin) { 0.82 } else { 0.97 }),
+        );
+        c.ctr(label, button, 13.5, rgb(0x1f3153));
+        u.region(button, Act::GlassPlugin);
+        c.rim(b.inset(0.5), 17.5, WHITE.a(0.32), 1.);
+        if !active {
+            return;
+        }
+        self.options(
+            t("Материал", "Material"),
+            &[
+                (t("Чистое", "Clear"), Act::Finish(0)),
+                (t("Матовое", "Frosted"), Act::Finish(1)),
+                (t("Призма", "Prism"), Act::Finish(2)),
+            ],
+            st.finish as usize,
+        );
+        let b = self.group(3);
+        for (i, (label, sl, x)) in [
+            (
+                t("Прозрачность", "Transparency"),
+                Slide::Glass,
+                s.pref.glass,
+            ),
+            (t("Блики", "Highlights"), Slide::Shine, st.shine),
+            (
+                t("Преломление", "Refraction"),
+                Slide::Refraction,
+                st.refraction,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            self.range(b, i, label, sl, x, &format!("{:.0}%", x * 100.));
+        }
+        self.toggles(&[(
+            t("Усилить контраст текста", "Increase text contrast"),
+            Toggle::Contrast,
+            st.contrast,
+        )]);
+        self.section(t("Где использовать стекло", "Apply glass to"));
+        self.toggles(&[
+            ("Dock", Toggle::GlassDock, st.glass_dock),
+            (t("Строка меню", "Menu bar"), Toggle::GlassBar, st.glass_bar),
+            (
+                t("Окна Luma", "Luma windows"),
+                Toggle::GlassWindows,
+                st.glass_windows,
+            ),
+            (
+                t("Меню, поиск и Launchpad", "Menus, search and Launchpad"),
+                Toggle::GlassMenus,
+                st.glass_menus,
+            ),
+            (
+                t("Виджеты", "Widgets"),
+                Toggle::GlassWidgets,
+                st.glass_widgets,
+            ),
+            (
+                t("Блики на значках", "Icon highlights"),
+                Toggle::GlassIcons,
+                st.glass_icons,
+            ),
+        ]);
+    }
+    fn dock_design(&mut self) {
+        let u = self.u;
+        let st = &u.s.pref.style;
+        let t = |ru, en| u.t(ru, en);
+        let b = self.group(4);
+        self.range(
+            b,
+            0,
+            t("Интервал", "Spacing"),
+            Slide::DockGap,
+            (st.gap - 0.06) / 0.64,
+            &format!("{:.0}%", st.gap * 100.),
+        );
+        self.range(
+            b,
+            1,
+            t("От края", "Edge inset"),
+            Slide::DockMargin,
+            st.margin / 28.,
+            &format!("{:.0} px", st.margin),
+        );
+        self.range(
+            b,
+            2,
+            t("Скругление", "Roundness"),
+            Slide::Rounding,
+            st.rounding,
+            &format!("{:.0}%", st.rounding * 100.),
+        );
+        self.range(
+            b,
+            3,
+            t("Цвет акцента", "Accent tint"),
+            Slide::DockTint,
+            st.dock_tint,
+            &format!("{:.0}%", st.dock_tint * 100.),
+        );
+        let vertical = u.s.pref.side != 0;
+        self.options(
+            t("Выравнивание", "Alignment"),
+            &[
+                (
+                    if vertical {
+                        t("Сверху", "Top")
+                    } else {
+                        t("Слева", "Left")
+                    },
+                    Act::DockAlign(0),
+                ),
+                (t("По центру", "Center"), Act::DockAlign(1)),
+                (
+                    if vertical {
+                        t("Снизу", "Bottom")
+                    } else {
+                        t("Справа", "Right")
+                    },
+                    Act::DockAlign(2),
+                ),
+            ],
+            st.align as usize,
+        );
+        self.options(
+            t("Индикаторы", "Indicators"),
+            &[
+                (t("Точка", "Dot"), Act::Indicator(0)),
+                (t("Полоска", "Line"), Act::Indicator(1)),
+                (t("Свечение", "Glow"), Act::Indicator(2)),
+            ],
+            st.indicator as usize,
+        );
+        self.toggles(&[
+            (
+                t("Отскок значка при запуске", "Bounce on launch"),
+                Toggle::Bounce,
+                st.bounce,
+            ),
+            (
+                t("Разделитель", "Show separator"),
+                Toggle::Separator,
+                st.separator,
+            ),
+            (
+                t("Папка загрузок", "Downloads folder"),
+                Toggle::Downloads,
+                st.downloads,
+            ),
+            (t("Корзина", "Trash"), Toggle::Trash, st.trash),
+        ]);
+    }
+    fn desktop_design(&mut self) {
+        let u = self.u;
+        let st = &u.s.pref.style;
+        let t = |ru, en| u.t(ru, en);
+        self.section(t("Значки на рабочем столе", "Desktop icons"));
+        let b = self.group(1);
+        self.range(
+            b,
+            0,
+            t("Размер значков", "Icon size"),
+            Slide::IconScale,
+            (st.icon_scale - 0.65) / 0.50,
+            &format!("{:.0}%", st.icon_scale * 100.),
+        );
+        self.toggles(&[
+            (
+                t("Названия под значками", "Show icon labels"),
+                Toggle::Labels,
+                st.labels,
+            ),
+            (
+                t("Тёмный фон под названиями", "Dark background behind labels"),
+                Toggle::LabelPlate,
+                st.label_plate,
+            ),
+        ]);
+    }
+    fn menu_design(&mut self) {
+        let u = self.u;
+        let t = |ru, en| u.t(ru, en);
+        let st = &u.s.pref.style;
+        self.options(
+            t("Форма", "Style"),
+            &[
+                (t("Обычная", "Default"), Act::BarLook(0)),
+                (t("Капсула", "Capsule"), Act::BarLook(1)),
+                (t("Плотная", "Solid"), Act::BarLook(2)),
+            ],
+            st.bar as usize,
+        );
+        let b = self.group(1);
+        self.range(
+            b,
+            0,
+            t("Затемнение", "Dimming"),
+            Slide::BarShade,
+            st.bar_shade,
+            &format!("{:.0}%", st.bar_shade * 100.),
+        );
+        self.toggles(&[
+            (
+                t("Показывать имя приложения", "Show app name"),
+                Toggle::AppName,
+                st.app_name,
+            ),
+            (
+                t("Показывать пункты меню", "Show menu titles"),
+                Toggle::MenuLabels,
+                st.menus,
+            ),
+        ]);
+    }
     fn dock(&mut self) {
         let u = self.u;
         let c = u.c;
@@ -517,15 +842,27 @@ impl Rows<'_, '_> {
         c.cover(&u.art.wall, b, 15., 1.);
         let icons = s.dock();
         let count = icons.len().min(8);
-        let width = count as f32 * 1.318 + 0.4;
+        let width = (count as f32 - 1.) * f.style.pitch() + 1.72;
         let size = (f.dock_size * 0.82).min((b.w - 40.) / width).min(51.);
-        let shelf = b.centered(size * width, size * 1.74);
-        u.dock_glass(b, shelf, size * 0.57);
+        let shelf = b.sub(
+            f.style.dock_start(b.w, size * width),
+            (b.h - size * 1.74) * 0.5,
+            size * width,
+            size * 1.74,
+        );
+        u.dock_glass(b, shelf, shelf.h * 0.5 * f.style.rounding);
         for (i, icon) in icons.into_iter().take(count).enumerate() {
-            u.app_icon(
-                icon,
-                shelf.sub(size * (0.36 + i as f32 * 1.318), size * 0.36, size, size),
+            let icon_box = shelf.sub(
+                size * (0.36 + i as f32 * f.style.pitch()),
+                size * 0.36,
+                size,
+                size,
             );
+            u.app_icon(icon, icon_box);
+            u.icon_gloss(icon_box, Surface::Dock);
+            if f.indicators && (i == 0 || i == 3) {
+                u.dock_indicator(pt(icon_box.cx(), shelf.bot() - size * 0.145), size, false);
+            }
         }
         let b = self.group(3);
         self.range(
@@ -598,6 +935,9 @@ impl Rows<'_, '_> {
                 f.show_names,
             ),
         ]);
+        self.section(u.t("Внешний вид Dock", "Dock appearance"));
+        self.dock_design();
+        self.desktop_design();
         if !u.s.shell {
             self.section(u.t(
                 system_text("Поверх программ Windows", "Поверх программ Linux"),
@@ -634,6 +974,18 @@ impl Rows<'_, '_> {
                 Toggle::SyncPins,
                 f.sync_pins,
             )]);
+            #[cfg(windows)]
+            {
+                self.toggles(&[(
+                    u.t(
+                        "Синхронизировать «Быстрый доступ»",
+                        "Sync Explorer Quick access",
+                    ),
+                    Toggle::QuickAccess,
+                    f.sync_quick_access,
+                )]);
+                self.note(u.t("Приложения Windows синхронизируются с Dock, а папки быстрого доступа — с Finder. Перетаскивание значков меняет порядок только в Dock.", "Windows apps sync with the Dock. Quick access folders sync with Finder. Dragging only changes the order in the Dock."));
+            }
             let b = self.group(1);
             self.action(
                 b,
@@ -714,6 +1066,8 @@ impl Rows<'_, '_> {
         let pct = |n: f32| format!("{:.0}%", n * 100.);
         match pg {
             Page::Plugins => {
+                self.glass_options();
+                self.section(t("Другие плагины", "More plugins"));
                 self.note(t("Скачайте нужные плагины с GitHub и нажмите «Применить». Их можно отключить в любой момент.","Download plugins individually from GitHub, then select Apply. Disable them here at any time."));
                 let catalog = [
                     (
@@ -936,6 +1290,18 @@ impl Rows<'_, '_> {
             Page::Appearance => {
                 self.themes();
                 self.accent();
+                let link = self.group(1);
+                self.action(
+                    link,
+                    0,
+                    "Liquid Glass",
+                    if s.glass().is_some() {
+                        t("Включено", "Enabled")
+                    } else {
+                        t("Плагины", "Plugins")
+                    },
+                    Act::Page(Page::Plugins),
+                );
                 let b = self.group(1);
                 self.range(
                     b,
@@ -972,8 +1338,18 @@ impl Rows<'_, '_> {
                         },
                     ),
                 ]);
-                let b = self.group(2);
+                let b = self.group(3);
                 self.action(b, 0, t("Обои", "Wallpaper"), "", Act::Page(Page::Wallpaper));
+                self.action(
+                    b,
+                    2,
+                    t(
+                        "Сбросить стили панелей и стекла",
+                        "Reset bar and glass styles",
+                    ),
+                    "",
+                    Act::ResetStyle,
+                );
                 self.action(
                     b,
                     1,
@@ -1106,6 +1482,7 @@ impl Rows<'_, '_> {
                 );
             }
             Page::Control | Page::MenuBar => {
+                self.menu_design();
                 self.section(t("Строка меню", "Menu Bar"));
                 self.toggles(&[
                     (t("Значок сети", "Network"), Toggle::Wifi, f.show_wifi),

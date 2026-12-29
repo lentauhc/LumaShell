@@ -39,13 +39,15 @@ impl Ui<'_> {
         } else {
             p.choose(0xf9f9fc, 0x212126)
         };
-        if desktop {
-            self.art
-                .glass(c, s.screen, b, rad, col.a(1. - s.pref.glass * 0.18), 0.88);
-        } else {
-            c.round(b, rad, col.a(0.88));
+        if !self.liquid(Surface::Widget, s.screen, b, rad, i == 0 || self.p.dark) {
+            if desktop {
+                self.art
+                    .glass(c, s.screen, b, rad, col.a(1. - s.pref.glass * 0.18), 0.88);
+            } else {
+                c.round(b, rad, col.a(0.88));
+            }
+            c.rim(b.inset(0.65), rad - 0.65, WHITE.a(0.25), 1.1);
         }
-        c.rim(b.inset(0.65), rad - 0.65, WHITE.a(0.25), 1.1);
         if self.hot(Act::Widget(i)) && desktop {
             c.rim(b, rad, WHITE.a(0.65), 1.4);
         }

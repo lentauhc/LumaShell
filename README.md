@@ -1,8 +1,12 @@
-# Luma Shell 2.3.2
+# Luma Shell 2.4.0
 
-**Linux x86_64** · [Mint (.deb)](https://github.com/lentauhc/LumaShell/releases/download/linux-v2.3.2/luma-shell_2.3.2-1_amd64.deb) · [Arch и CachyOS (.pkg.tar.zst)](https://github.com/lentauhc/LumaShell/releases/download/linux-v2.3.2/luma-shell-2.3.2-1-x86_64.pkg.tar.zst) · [Архив](https://github.com/lentauhc/LumaShell/releases/download/linux-v2.3.2/LumaShell-2.3.2-linux-x86_64.tar.gz) · [Установка и возможности Linux](LINUX.md)
+[Liquid Glass и настройки панелей](GLASS.md) · [Установка в Linux](LINUX.md)
 
-Для отдельного рабочего стола после установки пакета выберите **Luma Shell (X11)** на экране входа. Обычный сеанс можно выбрать при следующем входе. [Все файлы Linux и плагины](https://github.com/lentauhc/LumaShell/releases/tag/linux-v2.3.2).
+[Скачать Liquid Glass для Windows и Linux](https://github.com/lentauhc/LumaShell/releases/download/v2.4.0/LumaGlass.luma) · [Посмотреть оформление](https://github.com/lentauhc/LumaShell/releases/download/v2.4.0/LiquidGlass.png)
+
+**Linux x86_64** · [Mint (.deb)](https://github.com/lentauhc/LumaShell/releases/download/linux-v2.4.0/luma-shell_2.4.0-1_amd64.deb) · [Arch и CachyOS (.pkg.tar.zst)](https://github.com/lentauhc/LumaShell/releases/download/linux-v2.4.0/luma-shell-2.4.0-1-x86_64.pkg.tar.zst) · [Архив](https://github.com/lentauhc/LumaShell/releases/download/linux-v2.4.0/LumaShell-2.4.0-linux-x86_64.tar.gz) · [Установка и возможности Linux](LINUX.md)
+
+Для отдельного рабочего стола после установки пакета выберите **Luma Shell (X11)** на экране входа. Обычный сеанс можно выбрать при следующем входе. [Все файлы Linux и плагины](https://github.com/lentauhc/LumaShell/releases/tag/linux-v2.4.0).
 
 ## Windows x64
 
@@ -13,6 +17,12 @@ Luma Shell меняет рабочий стол Windows и добавляет с
 ## Запуск
 
 Запускайте **LumaShell.exe** из распакованной папки под своей учётной записью. Старый Luma.exe относится к первой версии. Закройте его перед запуском новой. Права администратора не требуются.
+
+Если раньше перетаскивание значка выключило синхронизацию, закройте старую версию и один раз откройте **Запустить с синхронизацией.cmd** из папки 2.4.0. Файл запускает `LumaShell.exe --sync-pins`. Существующий порядок в Dock сохранится. Можно также включить оба переключателя в разделе «Рабочий стол и Dock».
+
+Закрепляйте приложения через контекстное меню Launchpad или Dock. Finder показывает папки из «Быстрого доступа» Проводника. [Подробнее о синхронизации и восстановлении](GLASS.md#закрепления-в-windows).
+
+В любой вкладке системных настроек внизу слева есть кнопка **Выйти из Luma**. Она сохраняет профиль, завершает оболочку и возвращает панель задач Windows.
 
 ## Обновления
 
@@ -58,7 +68,7 @@ Luma Shell меняет рабочий стол Windows и добавляет с
 
 ## Плагины
 
-Откройте Win + I и прокрутите левую колонку до «Плагины». Выберите «Скачать», затем «Применить». Отключить плагин можно там же. В основной архив не входят исполняемые файлы плагинов. Luma сверяет SHA-256 каждой загрузки со значением из сборки и хранит файлы в `%LOCALAPPDATA%\LumaDesktop\plugins` по версиям плагинов. Уже установленные Tray и Animations продолжают работать из папки `v2.2.0`.
+Откройте Win + I и выберите «Плагины». Для Liquid Glass скачайте [LumaGlass.luma](https://github.com/lentauhc/LumaShell/releases/download/v2.4.0/LumaGlass.luma) и нажмите «Из файла…» или «Применить». Для остальных плагинов выберите «Скачать», затем «Применить». Отключить плагин можно там же. В основной архив не входят исполняемые файлы плагинов. Luma сверяет SHA-256 каждой загрузки со значением из сборки и хранит файлы в `%LOCALAPPDATA%\LumaDesktop\plugins` по версиям плагинов. Уже установленные Tray и Animations продолжают работать из папки `v2.2.0`.
 
 - **Tray** добавляет кнопку «•••» в верхнюю панель. Она открывает меню Luma с доступными кнопками области уведомлений Windows. Пункт «Показать скрытые значки» открывает системное окно с настоящими значками и их контекстными меню. Набор кнопок зависит от версии Проводника и поддержки Windows UI Automation.
 - **Animations** позволяет зажать левую кнопку мыши и провести по сетке Launchpad влево или вправо. Колёсико и точки переключения страниц продолжают работать. Доступны три скорости и отдельные переключатели перелистывания, открытия Launchpad и увеличения значков рабочего стола. Общая настройка анимаций интерфейса должна быть включена.

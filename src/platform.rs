@@ -1,5 +1,6 @@
 //! Windows integration. COM object lifetimes are contained in their apartment.
 //! No system settings are written at startup. External actions are explicit.
+pub mod pins;
 use crate::{
     assets::Pixels,
     data::{Day, Link, Now},
@@ -304,6 +305,23 @@ pub fn launch(target: &str, hwnd: HWND) -> bool {
             SW_SHOWNORMAL,
         );
         result.0 as isize > 32
+    }
+}
+pub fn pick_glass(hwnd: HWND) -> Result<PathBuf> {
+    unsafe {
+        let dlg: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+        dlg.SetTitle(w!("Liquid Glass · Luma"))?;
+        dlg.SetFileTypes(&[Common::COMDLG_FILTERSPEC {
+            pszName: w!("LumaGlass.luma"),
+            pszSpec: w!("*.luma"),
+        }])?;
+        dlg.SetOptions(
+            FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR | FOS_DONTADDTORECENT,
+        )?;
+        dlg.Show(Some(hwnd))?;
+        Ok(PathBuf::from(take(
+            dlg.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?,
+        )))
     }
 }
 pub fn pick_wallpaper(hwnd: HWND) -> Result<PathBuf> {

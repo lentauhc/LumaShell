@@ -28,6 +28,7 @@ pub enum Command {
     Folder(PathBuf),
     Open(PathBuf),
     SetWallpaper(PathBuf),
+    ImportGlass(PathBuf),
 }
 impl Command {
     pub fn parse(arg: &str, param: Option<&OsStr>) -> Result<Self> {

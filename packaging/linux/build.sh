@@ -12,6 +12,7 @@ export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct 2>/dev/n
 cargo build --release --locked
 sh packaging/linux/install.sh "$stage/$base" "$(realpath "${CARGO_TARGET_DIR:-target}/release/luma-shell")"
 install -m644 LINUX.md "$stage/$base/README.md"
+install -m644 GLASS.md "$stage/$base/GLASS.md"
 printf '%s\n' '#!/bin/sh' 'cd "$(dirname "$0")"' 'exec ./usr/bin/luma-shell "$@"' > "$stage/$base/luma-shell"
 chmod +x "$stage/$base/luma-shell"
 tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$SOURCE_DATE_EPOCH" -C "$stage" -czf "$out/$base.tar.gz" "$base"
@@ -30,4 +31,7 @@ fi
 mkdir -p "$out/plugins"
 sh plugins/linux/build.sh "$out/plugins" > "$stage/hashes"
 diff -u plugins/linux/sha256.txt "$stage/hashes"
+rustc --edition=2024 -O plugins/glass.rs -o "$stage/glassgen"
+"$stage/glassgen" "$out/plugins/LumaGlass.luma"
+test "$(sha256sum "$out/plugins/LumaGlass.luma" | cut -d' ' -f1)" = "$(tr -d '\r\n' < plugins/glass.sha256)"
 echo "Packages in $out"

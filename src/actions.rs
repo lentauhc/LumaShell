@@ -286,7 +286,7 @@ impl State {
     }
     pub fn launch(&mut self, icon: Icon) {
         self.dismiss();
-        self.bounce = Some((icon, Instant::now()));
+        self.bounce = self.pref.style.bounce.then(|| (icon, Instant::now()));
         match icon {
             Icon::Local(a) => self.launch_app(a),
             Icon::Task(h) => {
@@ -313,18 +313,34 @@ impl State {
             return;
         }
         if let Some(pin) = self.pin_of(icon) {
+            #[cfg(target_os = "linux")]
             if self.shell {
                 self.pref.sync_pins = false;
             }
-            if self.pref.dock.contains(&pin) {
+            let removing = self.pref.dock.contains(&pin);
+            if removing {
                 self.pref.dock.retain(|p| *p != pin);
-            } else if self.pref.dock.len() < 36 {
+            } else if self.pref.dock.len() < 64 {
                 self.pref.dock.push(pin);
             } else {
                 self.notify(
-                    self.t("В Dock уже 36 значков", "The Dock already has 36 icons"),
+                    self.t("В Dock уже 64 значка", "The Dock already has 64 icons"),
                     None,
                 );
+                return;
+            }
+            #[cfg(windows)]
+            if self.shell
+                && self.pref.sync_pins
+                && let Icon::Link(i) = icon
+                && let Some(link) = self.programs.get(i)
+            {
+                self.effects.push(Effect::Job(Job::Pins(
+                    crate::platform::pins::Request::Taskbar {
+                        target: link.target.clone(),
+                        pin: !removing,
+                    },
+                )));
             }
             self.mark();
         }
@@ -357,15 +373,45 @@ impl State {
                 self.effects.push(Effect::Login(!self.auto_start));
                 return;
             }
+            #[cfg(windows)]
+            Toggle::QuickAccess => {
+                f.sync_quick_access = !f.sync_quick_access;
+                if f.sync_quick_access && !self.quick.reading {
+                    self.quick.reading = true;
+                    self.effects.push(Effect::Job(Job::Pins(
+                        crate::platform::pins::Request::ReadFolders,
+                    )));
+                }
+                self.mark();
+                return;
+            }
             Toggle::SyncPins => {
                 self.pref.sync_pins = !self.pref.sync_pins;
                 if self.pref.sync_pins {
-                    self.import_pins(true);
+                    // Preserve the user's Dock order when re-enabling sync.
+                    #[cfg(windows)]
+                    self.pref.last_windows_pins.clear();
+                    self.import_pins(cfg!(target_os = "linux"));
                     self.effects.push(Effect::Job(Job::ReloadPrograms));
                 }
                 self.mark();
                 return;
             }
+            Toggle::Contrast => &mut f.style.contrast,
+            Toggle::GlassDock => &mut f.style.glass_dock,
+            Toggle::GlassBar => &mut f.style.glass_bar,
+            Toggle::GlassWindows => &mut f.style.glass_windows,
+            Toggle::GlassMenus => &mut f.style.glass_menus,
+            Toggle::GlassWidgets => &mut f.style.glass_widgets,
+            Toggle::GlassIcons => &mut f.style.glass_icons,
+            Toggle::Separator => &mut f.style.separator,
+            Toggle::Bounce => &mut f.style.bounce,
+            Toggle::Downloads => &mut f.style.downloads,
+            Toggle::Trash => &mut f.style.trash,
+            Toggle::MenuLabels => &mut f.style.menus,
+            Toggle::AppName => &mut f.style.app_name,
+            Toggle::Labels => &mut f.style.labels,
+            Toggle::LabelPlate => &mut f.style.label_plate,
             Toggle::FolderRouting => &mut f.route_folders,
             Toggle::StartKeys => &mut f.start_keys,
             Toggle::WallpaperPause => &mut f.pause_wallpaper,
@@ -401,7 +447,29 @@ impl State {
             Toggle::Widget(i) => &mut f.widgets[i],
         };
         *value = !*value;
-        if self.shell && matches!(v, Toggle::Hide | Toggle::Enlarge) {
+        if matches!(
+            v,
+            Toggle::Labels
+                | Toggle::LabelPlate
+                | Toggle::GlassWidgets
+                | Toggle::GlassIcons
+                | Toggle::Contrast
+        ) {
+            self.effects.push(Effect::DesktopChanged);
+        }
+        if v == Toggle::Bounce && !self.pref.style.bounce {
+            self.bounce = None;
+        }
+        if self.shell
+            && matches!(
+                v,
+                Toggle::Hide
+                    | Toggle::Enlarge
+                    | Toggle::Downloads
+                    | Toggle::Trash
+                    | Toggle::Separator
+            )
+        {
             self.effects.push(Effect::Resize);
         }
         if v == Toggle::Recent && self.pref.recent {
@@ -443,6 +511,14 @@ impl State {
             Slide::Size => &mut self.pref.dock_size,
             Slide::Zoom => &mut self.pref.zoom,
             Slide::Glass => &mut self.pref.glass,
+            Slide::Refraction => &mut self.pref.style.refraction,
+            Slide::Shine => &mut self.pref.style.shine,
+            Slide::DockGap => &mut self.pref.style.gap,
+            Slide::DockMargin => &mut self.pref.style.margin,
+            Slide::DockTint => &mut self.pref.style.dock_tint,
+            Slide::Rounding => &mut self.pref.style.rounding,
+            Slide::BarShade => &mut self.pref.style.bar_shade,
+            Slide::IconScale => &mut self.pref.style.icon_scale,
             Slide::Brightness(target) => {
                 self.brightness.request(target, v);
                 return;
@@ -459,7 +535,19 @@ impl State {
             return;
         }
         *setting = v;
-        if sl == Slide::Scale || self.shell && matches!(sl, Slide::Size | Slide::Zoom) {
+        if matches!(
+            sl,
+            Slide::Refraction | Slide::Shine | Slide::IconScale | Slide::Glass
+        ) {
+            self.effects.push(Effect::DesktopChanged);
+        }
+        if sl == Slide::Scale
+            || self.shell
+                && matches!(
+                    sl,
+                    Slide::Size | Slide::Zoom | Slide::DockGap | Slide::DockMargin
+                )
+        {
             self.effects.push(Effect::Resize);
         }
         self.mark();
@@ -473,6 +561,33 @@ impl State {
             self.dismiss();
         }
         match act {
+            Act::GlassPlugin => self.toggle_glass(),
+            Act::Finish(v) => {
+                self.pref.style.finish = v.min(2);
+                self.effects.push(Effect::DesktopChanged);
+                self.mark();
+            }
+            Act::DockAlign(v) => {
+                self.pref.style.align = v.min(2);
+                if self.shell {
+                    self.effects.push(Effect::Resize);
+                }
+                self.mark();
+            }
+            Act::Indicator(v) => {
+                self.pref.style.indicator = v.min(2);
+                self.mark();
+            }
+            Act::BarLook(v) => {
+                self.pref.style.bar = v.min(2);
+                self.mark();
+            }
+            Act::ResetStyle => {
+                self.pref.style = Style::default();
+                self.effects
+                    .extend([Effect::DesktopChanged, Effect::Resize]);
+                self.mark();
+            }
             Act::Plugin(i) => self.plugin_action(i),
             Act::JellyStrength(i) => {
                 self.pref.jelly_strength = i.min(2);
@@ -1167,6 +1282,36 @@ impl State {
                 _ => (),
             }
         }
+        // The page entering the viewport can be clipped down to one cell.
+        // Request the remaining icons once when the transition starts.
+        if self.panel == Panel::Launchpad
+            && self.fx(0)
+            && self.plugins.page != self.search.page as f32
+            && self.hits.iter().any(|h| matches!(h.act, Act::Launch(_)))
+        {
+            let page = if self.plugins.swipe {
+                if self.plugins.page > self.search.page as f32 {
+                    self.search.page + 1
+                } else {
+                    self.search.page.saturating_sub(1)
+                }
+            } else {
+                self.search.page
+            };
+            native.extend(
+                self.apps()
+                    .into_iter()
+                    .skip(page * self.search.capacity)
+                    .take(self.search.capacity)
+                    .filter_map(|icon| {
+                        if let Icon::Link(i) = icon {
+                            Some(i)
+                        } else {
+                            None
+                        }
+                    }),
+            );
+        }
         for i in native {
             if let Some(l) = self.programs.get(i)
                 && !self.requests.contains(&l.key)
@@ -1299,6 +1444,13 @@ impl State {
                     self.read(app, path, cmd == F::Up);
                 }
             }
+            F::Open if menu == Some(Menu::FolderLink) => {
+                if let Some(path) = self.menu_folder.take() {
+                    self.open_win(Finder);
+                    self.work.editor = Editor::default();
+                    self.read(Finder, path, true);
+                }
+            }
             F::Sidebar(i) => {
                 if let Some(path) = self.folder_at(i).cloned() {
                     self.open_win(Finder);
@@ -1417,9 +1569,31 @@ impl State {
                 }
             }
             F::Pin => {
-                let path = &self.finder.path;
-                if self.pref.pinned_dirs.contains(path) {
-                    self.pref.pinned_dirs.retain(|p| p != path);
+                let context = self.menu_folder.take();
+                let path = if matches!(menu, Some(Menu::FolderLink | Menu::FileItem)) {
+                    let Some(path) = context.as_ref() else {
+                        return;
+                    };
+                    path
+                } else {
+                    &self.finder.path
+                };
+                #[cfg(windows)]
+                if self.sync_folders() && path.is_absolute() {
+                    let native = self.quick.paths.iter().any(|p| same_folder(p, path));
+                    let local = self.pref.pinned_dirs.iter().any(|p| same_folder(p, path));
+                    if native || !local {
+                        self.effects.push(Effect::Job(Job::Pins(
+                            crate::platform::pins::Request::Folder {
+                                path: path.clone(),
+                                pin: !native,
+                            },
+                        )));
+                        return;
+                    }
+                }
+                if self.pref.pinned_dirs.iter().any(|p| same_folder(p, path)) {
+                    self.pref.pinned_dirs.retain(|p| !same_folder(p, path));
                 } else if !self.folders.contains(path) {
                     self.pref.pinned_dirs.push(path.clone());
                 } else {
@@ -1430,6 +1604,11 @@ impl State {
                         ),
                         None,
                     );
+                }
+                #[cfg(windows)]
+                if !self.quick.paths.is_empty() {
+                    let paths = std::mem::take(&mut self.quick.paths);
+                    self.update_folders(paths);
                 }
                 self.mark();
             }

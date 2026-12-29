@@ -8,6 +8,9 @@ impl State {
     pub fn advance(&mut self) {
         self.animating = false;
         self.arrange_dock();
+        if self.panel == Panel::Launchpad {
+            self.animating |= self.animate_grid();
+        }
         let bounds = self.work_area();
         for w in &mut self.wins {
             if w.previous.is_some() {
@@ -344,6 +347,7 @@ impl State {
                 {
                     self.pref.dock.remove(i);
                     self.pref.dock.insert(j, from);
+                    #[cfg(target_os = "linux")]
                     if self.shell {
                         self.pref.sync_pins = false;
                     }
@@ -382,6 +386,7 @@ impl State {
         self.pointer = p;
         let hit = self.hit(p);
         self.menu_target = Icon::Empty;
+        self.menu_folder = None;
         let anchor = r(p.x, p.y, 1., 1.);
         match hit.act {
             Act::Dock(i) => {
@@ -405,6 +410,13 @@ impl State {
                 }
                 self.show_panel(Panel::Menu(Menu::FileItem), anchor);
             }
+            Act::File(FilesCmd::Sidebar(i)) => {
+                // Keep the path rather than an index: Explorer may reorder
+                // Quick access in the background while the menu is visible.
+                self.menu_folder = self.folder_at(i).cloned();
+                self.focus_win(Finder);
+                self.show_panel(Panel::Menu(Menu::FolderLink), anchor);
+            }
             Act::File(FilesCmd::Item(i)) => {
                 self.focus_win(Finder);
                 if !self.finder.selected_at(i) {
@@ -420,6 +432,18 @@ impl State {
                 self.show_panel(Panel::Menu(Menu::FileItem), anchor);
             }
             _ => self.dismiss(),
+        }
+        if self.panel == Panel::Menu(Menu::FileItem) {
+            let selected = self.file_source();
+            self.menu_folder = match selected.picked() {
+                Some(f)
+                    if f.kind == crate::files::Kind::Dir && selected.selected_set.len() <= 1 =>
+                {
+                    Some(f.path.clone())
+                }
+                None if !self.on_desktop => Some(self.finder.path.clone()),
+                _ => None,
+            };
         }
     }
     pub fn wheel(&mut self, p: Point, amount: f32) {

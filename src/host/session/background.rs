@@ -61,7 +61,7 @@ impl Background {
                 let dock = if s.pref.hide {
                     0
                 } else {
-                    ((s.pref.dock_size * 1.76 + 12.) * scale) as i32
+                    ((s.pref.dock_size * 1.76 + 7. + s.pref.style.margin) * scale) as i32
                 };
                 let x1 = r.left + border + if s.pref.side == 1 { dock } else { 0 };
                 let x2 = r.right - border - if s.pref.side == 2 { dock } else { 0 };

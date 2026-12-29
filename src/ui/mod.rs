@@ -7,6 +7,8 @@ mod clients;
 mod desktop;
 mod finder;
 mod launcher;
+mod liquid;
+use liquid::Surface;
 mod menus;
 mod settings;
 mod widgets;
@@ -238,6 +240,10 @@ impl Ui<'_> {
     fn panel(&self, b: Rect, rad: f32) {
         let c = self.c;
         c.shadow(b, rad, 24., 8., 0.25);
+        if self.liquid(Surface::Menu, self.s.screen, b, rad, self.p.dark) {
+            self.region(b, Act::Block);
+            return;
+        }
         self.art.glass(c, self.s.screen, b, rad, self.p.panel, 0.90);
         c.rim(
             b.inset(0.7),
@@ -249,7 +255,24 @@ impl Ui<'_> {
         self.region(b, Act::Block);
     }
     fn card(&self, b: Rect) {
-        self.c.round(b, 13., self.p.card);
+        let glass = self
+            .material(if self.owner.get().is_some() {
+                Surface::Window
+            } else {
+                Surface::Menu
+            })
+            .is_some();
+        let fill = if glass && !self.s.pref.style.contrast {
+            if self.p.dark {
+                WHITE.a(0.104)
+            } else {
+                WHITE.a(0.46)
+            }
+        } else {
+            self.p.card
+        };
+        self.c.round(b, 13., fill);
+        self.glass_control(b, 13.);
         self.c.rim(b, 13., self.p.line, 0.8);
     }
     fn button(&self, b: Rect, title: &str, act: Act, primary: bool) {
@@ -259,6 +282,7 @@ impl Ui<'_> {
         let fill = if primary { p.tint } else { p.raised };
         c.shadow(b, rad, 2.5, 1., if primary { 0.13 } else { 0.08 });
         c.round(b, rad, fill);
+        self.glass_control(b, rad);
         c.rim(b, rad, if primary { BLACK.a(0.05) } else { p.line }, 0.85);
         if self.over(b, act) {
             c.round(b, rad, if primary { WHITE.a(0.12) } else { p.hover })
@@ -290,7 +314,17 @@ impl Ui<'_> {
         let c = self.c;
         let p = &self.p;
         c.shadow(b, b.h / 2., 2., 1., 0.052);
-        c.round(b, b.h / 2., p.choose(0xffffff, 0x3c3c40));
+        c.round(
+            b,
+            b.h / 2.,
+            p.choose(0xffffff, 0x3c3c40)
+                .a(if self.material(Surface::Window).is_some() {
+                    0.50
+                } else {
+                    1.
+                }),
+        );
+        self.glass_control(b, b.h / 2.);
         c.rim(b, b.h / 2., p.line, 0.8);
     }
     fn badge(&self, b: Rect, sym: &str, col: Color) {
@@ -486,6 +520,7 @@ impl Ui<'_> {
         let p = &self.p;
         let active = self.s.work.editor.focus == Some(f);
         c.round(b, b.h / 2., p.inset);
+        self.glass_control(b, b.h / 2.);
         if active {
             c.rim(b, b.h / 2., p.tint.a(0.65), 2.)
         }
@@ -605,7 +640,12 @@ pub fn edge_scaled(
         // A totally clear pixel on a layered window passes clicks to the
         // underlying desktop. Keep a near-invisible hit surface for menus.
         let tint = (1. - s.pref.glass).powi(3) * 0.48 + 1. / 255.;
-        c.rect(s.screen.row(0., 35.), rgb(0x171724).a(tint));
+        let idle = if s.pref.style.bar == 0 && u.material(Surface::Bar).is_none() {
+            tint
+        } else {
+            1. / 255.
+        };
+        c.rect(s.screen.row(0., 35.), rgb(0x171724).a(idle));
         u.topbar();
     } else {
         u.dock();

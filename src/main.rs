@@ -9,6 +9,7 @@ mod fileops;
 mod files;
 mod finder;
 mod geom;
+mod glass;
 #[cfg_attr(target_os = "linux", path = "linux/host.rs")]
 mod host;
 mod input;

@@ -86,6 +86,9 @@ pub(super) fn run(shell: &mut Session, dir: &Path) -> TestResult {
     if std::env::args_os().any(|s| s == "--fx-test") {
         return window_effects(shell, dir);
     }
+    if std::env::args_os().any(|s| s == "--launcher-test") {
+        return launcher_benchmark(shell, dir);
+    }
     if std::env::args_os().any(|s| s == "--perf-test") {
         return benchmark(shell, dir);
     }
@@ -313,11 +316,39 @@ pub(super) fn run(shell: &mut Session, dir: &Path) -> TestResult {
         shell.views[f].hwnd != shell.views[p].hwnd,
         "clients must have distinct HWNDs",
     )?;
+    if shell.host.state.material.is_some() {
+        // Exercise the actual windows with sample data and a temporary profile.
+        // Do not install a pack in the user's directory from a diagnostic.
+        shell.host.state.pref.style.enabled = true;
+        shell.host.state.page(Page::Plugins);
+        shell.repaint(true);
+        shell.pump()?;
+        ensure(
+            shell.views[p]
+                .hits()
+                .iter()
+                .any(|h| h.act == Act::GlassPlugin),
+            "glass plugin is unreachable",
+        )?;
+        shell.save_view(p, &dir.join("liquid-config.png"))?;
+        shell.save_view(f, &dir.join("liquid-finder.png"))?;
+        shell.click(p, Act::Finish(2))?;
+        ensure(
+            shell.host.state.pref.style.finish == 2,
+            "glass finish click",
+        )?;
+        shell.click(p, Act::GlassPlugin)?;
+        ensure(shell.host.state.glass().is_none(), "glass did not disable")?;
+        shell.host.state.pref.style = Style::default();
+    }
     for &page in &PAGES {
         shell.host.state.page(page);
         shell.views[p].render = true;
         shell.pump()?;
-        ensure(!shell.views[p].hits().is_empty(), "empty settings page")?;
+        ensure(
+            shell.views[p].hits().iter().any(|hit| hit.act == Act::Quit),
+            "missing settings exit button",
+        )?;
     }
     for (page, label) in [
         (Page::System, "system"),
@@ -405,6 +436,28 @@ pub(super) fn run(shell: &mut Session, dir: &Path) -> TestResult {
             }
         }
     }
+    // Old profiles could have disabled synchronization on a simple Dock
+    // drag. Verify that opting in again keeps local pins and never invokes
+    // Explorer's write commands during diagnostics.
+    let original = shell.host.state.pref.dock.clone();
+    shell.host.state.pref.sync_pins = false;
+    shell.host.state.pref.sync_quick_access = false;
+    shell.test_command(ENABLE_PIN_SYNC)?;
+    let state = &shell.host.state;
+    ensure(
+        state.pref.sync_pins
+            && state.sync_folders()
+            && original.iter().all(|pin| state.pref.dock.contains(pin)),
+        "older dock migration",
+    )?;
+    report += "PASS opt-in for older profiles preserves existing Dock entries\n";
+    let settings = shell.test_view(Client(Settings), target)?;
+    shell.click(settings, Act::Quit)?;
+    ensure(
+        shell.host.done,
+        "exit from settings did not request clean shutdown",
+    )?;
+    report += "PASS settings exit via normal shutdown path\n";
     for v in &shell.views {
         ensure(
             !unsafe { IsWindowVisible(v.hwnd) }.as_bool(),
@@ -655,7 +708,133 @@ fn media_test(shell: &mut Session, dir: &Path, fixtures: &Path) -> TestResult<St
     Ok(report)
 }
 
-// Repeatable measurements with hidden windows and a throwaway profile.
+/// Measure real hidden overlay frames, including presentation and the message-loop wait.
+/// Keep the report free of application names and desktop data.
+fn launcher_benchmark(shell: &mut Session, dir: &Path) -> TestResult {
+    let primary = shell.screens.iter().position(|d| d.primary).unwrap_or(0);
+    shell.prepare(primary);
+    let s = &mut shell.host.state;
+    s.pref.motion = true;
+    s.pref.speed = 1;
+    s.pref.fx.fill(true);
+    s.pref.plugins.fill(false);
+    s.pref.plugins[1] = true;
+    s.init_plugins();
+    ensure(
+        s.fx(0),
+        "provide LumaAnimations.dll in LUMA_TEST_PLUGIN_DIR",
+    )?;
+    s.pref.scale = 0.8;
+    s.demo = false;
+    shell.repaint(false);
+    shell.pump()?;
+    let mut report = String::new();
+    let d = shell.screens[primary];
+    for glass in [false, true] {
+        if glass && shell.host.state.material.is_none() {
+            continue;
+        }
+        shell.host.state.pref.style.enabled = glass;
+        shell.prepare(primary);
+        let start = Instant::now();
+        shell
+            .host
+            .state
+            .show_panel(Panel::Launchpad, Rect::default());
+        shell.pump()?;
+        let first = start.elapsed().as_secs_f64() * 1000.;
+        let i = shell.test_view(Overlay, primary)?;
+        let h = shell.views[i].hwnd;
+        let cap = shell.host.state.search.capacity;
+        let total = shell.host.state.apps().len();
+        ensure(total > cap, "need two pages of applications")?;
+        report += &format!(
+            "{}x{} glass={glass} apps={total} capacity={cap} first={first:.2} ms gpu={}\n",
+            width(d.rect),
+            height(d.rect),
+            shell.views[i].canvas.composed()
+        );
+        for step in 0..=6 {
+            let started = Instant::now();
+            if step > 0 {
+                shell.handle(
+                    h,
+                    Event::Wheel(POINT { x: 4, y: 4 }, if step % 2 == 1 { -1. } else { 1. }),
+                )?;
+            }
+            let mut samples = Vec::new();
+            let mut times = Vec::new();
+            loop {
+                let now = Instant::now();
+                shell.pump()?;
+                samples.push(now.elapsed().as_secs_f64() * 1000.);
+                times.push(now);
+                if !shell.views[i].moving {
+                    break;
+                }
+                ensure(
+                    now.duration_since(started) < Duration::from_secs(3),
+                    "launcher did not settle",
+                )?;
+                shell.wait();
+            }
+            let n = samples.len();
+            samples.sort_by(f64::total_cmp);
+            let end = started.elapsed().as_secs_f64() * 1000.;
+            let mut gaps = times
+                .windows(2)
+                .map(|t| (t[1] - t[0]).as_secs_f64() * 1000.)
+                .collect::<Vec<_>>();
+            gaps.sort_by(f64::total_cmp);
+            let p95 = gaps.get(gaps.len() * 95 / 100).copied().unwrap_or_default();
+            report += &format!(
+                "{step} frames={n} elapsed={end:.1}ms paint50={:.2} paint95={:.2} gap95={p95:.2}ms\n",
+                samples[n / 2],
+                samples[n * 95 / 100]
+            );
+            if step > 0 {
+                ensure(
+                    shell.host.state.plugins.page == (step % 2) as f32,
+                    "incorrect target page",
+                )?;
+            }
+        }
+        let count = shell.views[i]
+            .hits()
+            .iter()
+            .filter(|hit| matches!(hit.act, Act::Launch(_)))
+            .count();
+        ensure(count == cap, "settled launch grid count")?;
+        // Released drags turn a single page without launching the pressed app.
+        let down = POINT {
+            x: width(d.rect) / 2,
+            y: height(d.rect) / 2,
+        };
+        shell.handle(h, Event::Down(down, false, false))?;
+        let moved = POINT {
+            x: down.x - width(d.rect) / 3,
+            y: down.y,
+        };
+        shell.handle(h, Event::Motion(moved))?;
+        shell.pump()?;
+        ensure(
+            shell.host.state.plugins.swipe && shell.host.state.plugins.page > 0.,
+            "missing swipe",
+        )?;
+        shell.handle(h, Event::Up(moved))?;
+        shell.pump()?;
+        ensure(
+            shell.host.state.search.page == 1
+                && !shell.host.state.plugins.swipe
+                && shell.host.state.panel == Panel::Launchpad,
+            "swipe target",
+        )?;
+        shell.host.state.dismiss();
+        shell.pump()?;
+        std::fs::write(dir.join("launcher.txt"), &report)?;
+    }
+    Ok(())
+}
 fn benchmark(shell: &mut Session, dir: &Path) -> TestResult {
     use windows::Win32::System::{ProcessStatus::*, Threading::*};
     fn sample() -> (u64, usize, usize) {

@@ -1,6 +1,6 @@
 # Build from the release archive produced by build.sh in the same directory.
 pkgname=luma-shell
-pkgver=2.3.2
+pkgver=2.4.0
 pkgrel=1
 pkgdesc="Luma desktop shell, menu bar, Dock, Finder and application launcher"
 arch=('x86_64')

@@ -103,7 +103,8 @@ impl Role {
         // Keep enough room for a magnified bouncing icon and its tooltip.
         let zoom = if s.pref.enlarge { s.pref.zoom } else { 1. };
         let tip = if s.pref.side == 0 { 49. } else { 375. };
-        let edge = ((s.pref.dock_size * (zoom + 0.73) + tip) * scale).ceil() as i32;
+        let edge = ((s.pref.dock_size * (zoom + 0.73) + tip + s.pref.style.margin - 5.) * scale)
+            .ceil() as i32;
         match self {
             Top => at(x, y, w, (36. * scale).ceil() as i32),
             Dock => match s.pref.side {
@@ -117,14 +118,15 @@ impl Role {
                 let span = w as f32 / scale;
                 let count = s.dock_items.len() as f32;
                 let size = s.dock_icon_size(span, count);
-                let dock_width = size * (count * 55.36 / 42. + 1.025 + (zoom - 1.) * 3.35);
+                let dock_width = size * (s.pref.style.dock_units(count) + (zoom - 1.) * 3.35);
                 let left = if s.pref.side == 1 {
-                    s.pref.dock_size * 1.75 + 14.
+                    s.pref.dock_size * 1.75 + 9. + s.pref.style.margin
                 } else {
                     10.
                 };
-                let bottom = if s.pref.side == 0 && (span - dock_width) * 0.5 < 144. {
-                    size * (1.0 + zoom).max(1.75) + 14.
+                let bottom = if s.pref.side == 0 && s.pref.style.dock_start(span, dock_width) < 144.
+                {
+                    size * (1.0 + zoom).max(1.75) + 9. + s.pref.style.margin
                 } else {
                     12.
                 };
@@ -544,7 +546,7 @@ impl View {
             let thickness = if s.dock_visible <= 0.22 {
                 3.
             } else {
-                b.w.min(b.h) + 8.
+                b.w.min(b.h) + 3. + s.pref.style.margin
             };
             add(match s.pref.side {
                 1 => r(0., b.y, thickness, b.h),
@@ -566,9 +568,9 @@ impl View {
         self.device = device;
         self.context(s, d);
         s.animating = false;
-        if matches!(self.role, Dock | Overlay | Windowed) {
+        if matches!(self.role, Dock | Overlay) {
             s.arrange_dock();
-            if s.panel == Panel::Launchpad {
+            if self.role == Overlay && s.panel == Panel::Launchpad {
                 s.animating |= s.animate_grid();
             }
         }
@@ -581,6 +583,7 @@ impl View {
         self.animating = s.animating;
         let c = &self.canvas;
         let origin = d.local(self.rect.left, self.rect.top, s.scale);
+        s.surface_origin = origin;
         let scale = s.scale * device as f32;
         if self.role.bar() {
             s.hits = ui::edge_scaled(s, c, art, self.role == Top, origin, scale);

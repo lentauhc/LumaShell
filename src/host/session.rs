@@ -2,7 +2,12 @@
 //! Alt+Tab and every display gets its own desktop and two AppBars.
 //! Nothing here replaces Winlogon or terminates the Windows shell.
 use super::*;
+use windows::Win32::System::Threading::{
+    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateWaitableTimerExW, SetWaitableTimer,
+    TIMER_ALL_ACCESS,
+};
 use windows::core::{BOOL, HSTRING};
+const FRAME_INTERVAL: Duration = Duration::from_nanos(16_666_667);
 mod background;
 pub(crate) mod brightness;
 mod fullscreen;
@@ -28,6 +33,7 @@ const SETTINGS: usize = 3;
 const SEARCH: usize = 4;
 const TRAY_READY: usize = 5;
 const REPOSITION: usize = 6;
+const ENABLE_PIN_SYNC: usize = 7;
 thread_local! {
     static SURFACE:Cell<isize>=const{Cell::new(0)};
     static DROPS:RefCell<Vec<(HWND,POINT,Vec<PathBuf>)>>=const{RefCell::new(Vec::new())};
@@ -231,6 +237,7 @@ struct Drag {
     dragged: bool,
 }
 struct Session {
+    graphics: crate::paint::LauncherDevice,
     host: Host,
     screens: Vec<Display>,
     views: Vec<View>,
@@ -254,6 +261,7 @@ struct Session {
     last_devices: Instant,
     last_tasks: Instant,
     last_frame: Instant,
+    frame_timer: Option<HANDLE>,
     redraws: usize,
     last_notice: bool,
     back_to: HWND,
@@ -261,6 +269,11 @@ struct Session {
 }
 impl Drop for Session {
     fn drop(&mut self) {
+        if let Some(timer) = self.frame_timer.take() {
+            unsafe {
+                let _ = CloseHandle(timer);
+            }
+        }
         routing::Router::protect(false);
         self.keys.take();
         self.motion.take();
@@ -281,6 +294,15 @@ impl Drop for Session {
 impl Session {
     fn new(test: Option<&Path>) -> TestResult<Self> {
         let (mut prefs, path) = profile(test)?;
+        if test.is_none() && std::env::args_os().any(|s| s == "--sync-pins") {
+            // Explicit opt-in for profiles where an old Dock edit silently
+            // disabled imports. Merge the current list without exporting it.
+            if !prefs.sync_pins {
+                prefs.sync_pins = true;
+                prefs.last_windows_pins.clear();
+            }
+            prefs.sync_quick_access = true;
+        }
         let saved = (prefs.wall == 5).then(|| PathBuf::from(&prefs.picture));
         if saved.is_some() {
             prefs.wall = 0;
@@ -322,7 +344,18 @@ impl Session {
             poll: early,
             last_devices: early,
             last_tasks: early,
+            graphics: Default::default(),
             last_frame: early,
+            // One-shot timer. Do not change timer resolution for the entire desktop.
+            frame_timer: unsafe {
+                CreateWaitableTimerExW(
+                    None,
+                    None,
+                    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                    TIMER_ALL_ACCESS.0,
+                )
+                .ok()
+            },
             redraws: 0,
             last_notice: false,
             back_to: HWND::default(),
@@ -337,7 +370,17 @@ impl Session {
     }
     fn add(&mut self, role: Role, d: usize) -> Result<usize> {
         let i = self.views.len();
-        let view = View::create(role, d, self.screens[d], &self.host.state, &self.host.art)?;
+        let view = View::create(
+            role,
+            d,
+            self.screens[d],
+            &self.host.state,
+            &self.host.art,
+            &mut self.graphics,
+        )?;
+        if role == Desktop && self.screens[d].primary {
+            view.canvas.share_device(&mut self.graphics);
+        }
         self.views.push(view);
         Ok(i)
     }
@@ -488,6 +531,15 @@ impl Session {
             }
         };
         match id {
+            ENABLE_PIN_SYNC => {
+                if !s.pref.sync_pins {
+                    s.toggle(Toggle::SyncPins);
+                }
+                if !s.pref.sync_quick_access {
+                    s.toggle(Toggle::QuickAccess);
+                }
+                s.page(Page::Dock);
+            }
             START => toggle(s, Panel::Launchpad),
             FINDER => s.open_win(Finder),
             SETTINGS => s.open_win(Settings),
@@ -724,6 +776,18 @@ impl Session {
             }
             return Ok(());
         }
+        // Text input, a swipe or a page turn is confined to this launcher.
+        if role == Overlay
+            && old_panel == Panel::Launchpad
+            && s.panel == old_panel
+            && matches!(
+                e,
+                Event::Wheel(..) | Event::Text(_) | Event::Down(..) | Event::Up(_) | Event::Key(..)
+            )
+        {
+            v.render = true;
+            return Ok(());
+        }
         if !local {
             v.render = true;
             self.repaint(matches!(role, Desktop | Client(Settings)));
@@ -936,6 +1000,7 @@ impl Session {
         Ok(())
     }
     fn render(&mut self) -> TestResult {
+        let frame_start = Instant::now();
         let focus = self.host.state.request_focus.take();
         let mut reinstate = false;
         let mut front = None;
@@ -1008,7 +1073,7 @@ impl Session {
                 && !self.host.done,
         );
         if drew {
-            self.last_frame = Instant::now();
+            self.last_frame = frame_start;
         }
         self.bar_refresh = false;
         Ok(())
@@ -1045,6 +1110,14 @@ impl Session {
                 Effect::MediaWall(path) => {
                     self.background.select(s, path, false);
                     self.host.render = true;
+                }
+                Effect::ChooseGlass => {
+                    if !TESTING.get()
+                        && let Ok(path) = platform::pick_glass(prefs_window)
+                    {
+                        s.import_glass(&path);
+                        self.host.render = true;
+                    }
                 }
                 Effect::ChoosePicture => {
                     if !TESTING.get()
@@ -1392,7 +1465,26 @@ impl Session {
             || self.motion.as_ref().is_some_and(|m| m.moving())
             || s.work.watch.since.is_some() && s.active() == Some(Clock);
         let timeout = if busy {
-            16u32.saturating_sub(self.last_frame.elapsed().as_millis() as u32)
+            // Budget from frame start, including draw / present. A regular 16 ms
+            // timeout often wakes two Windows timer ticks later (about 31 ms).
+            let left = FRAME_INTERVAL.saturating_sub(self.last_frame.elapsed());
+            if !left.is_zero()
+                && let Some(timer) = self.frame_timer
+            {
+                let due = -(left.as_nanos().div_ceil(100) as i64);
+                unsafe {
+                    if SetWaitableTimer(timer, &due, 0, None, None, false).is_ok() {
+                        MsgWaitForMultipleObjectsEx(
+                            Some(&[timer]),
+                            40,
+                            QS_ALLINPUT,
+                            MWMO_INPUTAVAILABLE,
+                        );
+                        return;
+                    }
+                }
+            }
+            left.as_micros().div_ceil(1000) as u32
         } else if self.host.pending_files || self.host.pending_icons {
             45
         } else if s.pref.hide {
@@ -1423,7 +1515,13 @@ pub fn run(test: Option<PathBuf>, folder: Option<PathBuf>) -> TestResult {
         {
             return Ok(());
         }
-        let cmd = if folder.is_some() { FINDER } else { START };
+        let cmd = if folder.is_some() {
+            FINDER
+        } else if std::env::args_os().any(|s| s == "--sync-pins") {
+            ENABLE_PIN_SYNC
+        } else {
+            START
+        };
         unsafe {
             let _ = PostMessageW(Some(h), WM_COMMAND_SHELL, WPARAM(cmd), LPARAM(0));
         }

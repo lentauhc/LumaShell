@@ -58,16 +58,27 @@ impl Ui<'_> {
             if selected || self.over(b, act) {
                 c.round(b, 12., WHITE.a(if selected { 0.33 } else { 0.14 }));
             }
-            let d = (b.h * 0.58).min(b.w * 0.72);
-            self.file_icon(f, b.row(3., d).sq(d * s.icon_zoom(i)));
-            let name = b.row(d + 4., (b.h - d - 5.).max(1.));
-            if selected {
-                c.round(name, 6., self.p.tint);
+            let st = &s.pref.style;
+            let d = (b.h * 0.58).min(b.w * 0.72) * st.icon_scale;
+            let icon = if st.labels { b.row(3., d) } else { b };
+            self.file_icon(f, icon.sq(d * s.icon_zoom(i)));
+            if st.labels {
+                let name = b.row(d + 4., (b.h - d - 5.).max(1.));
+                let label = f.desktop_label();
+                let font = (b.h * 0.17).clamp(8., 13.);
+                if selected {
+                    c.round(name, 6., self.p.tint);
+                } else if st.label_plate {
+                    let plate = name.centered(
+                        (c.width(label, font, Normal) + 14.).min(b.w),
+                        name.h.min(font + 8.),
+                    );
+                    c.round(plate, 8., BLACK.a(0.43));
+                    c.rim(plate, 8., WHITE.a(0.20), 0.8);
+                }
+                c.ctr(label, name.shift(0., 1.), font, BLACK.a(0.62));
+                c.ctr(label, name, font, WHITE);
             }
-            let label = f.desktop_label();
-            let font = (b.h * 0.17).clamp(8., 13.);
-            c.ctr(label, name.shift(0., 1.), font, BLACK.a(0.62));
-            c.ctr(label, name, font, WHITE);
             self.region(b, act);
         }
     }
@@ -80,14 +91,24 @@ impl Ui<'_> {
         let side = b.sub(0., 58., sw, b.h - 65.);
         let mut y = side.y - s.offset(Scroll::About);
         self.clipped(side, || {
-            for i in 0..s.folders.len() + s.pref.pinned_dirs.len() {
-                if i == 0 || i == 7 || i == s.folders.len() {
+            let places = s.folders.len();
+            let quick = places + s.pref.pinned_dirs.len();
+            let builtins = places.min(7);
+            // Keep indices stable for keyboard navigation and Spotlight while
+            // placing Quick access just under Favorites, before disks.
+            for i in (0..builtins)
+                .chain(quick..s.folder_count())
+                .chain(builtins..quick)
+            {
+                if i == 0 || i == 7 || i == places || i == quick {
                     if i != 0 {
                         y += 12.;
                     }
                     let msg = if i == 0 {
                         self.t("Избранное", "Favorites")
-                    } else if i == 7 {
+                    } else if i == quick {
+                        self.t("Быстрый доступ", "Quick access")
+                    } else if i == 7 && i < places {
                         self.t("Места", "Locations")
                     } else {
                         self.t("Закреплено", "Pinned")
@@ -195,11 +216,7 @@ impl Ui<'_> {
                 ("\u{e8fd}", Act::File(F::Grid(false)), s.pref.list_view),
                 ("\u{e8cb}", Act::Panel(Panel::Menu(Menu::Sort)), false),
                 ("\u{e8f4}", Act::File(F::New), false),
-                (
-                    "\u{e734}",
-                    Act::File(F::Pin),
-                    s.pref.pinned_dirs.contains(&f.path),
-                ),
+                ("\u{e734}", Act::File(F::Pin), s.folder_pinned(&f.path)),
             ]
             .into_iter()
             .take(icons)

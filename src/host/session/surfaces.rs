@@ -165,7 +165,8 @@ impl Role {
         // Keep enough room for a magnified bouncing icon and its tooltip.
         let zoom = if s.pref.enlarge { s.pref.zoom } else { 1. };
         let tip = if s.pref.side == 0 { 49. } else { 375. };
-        let edge = ((s.pref.dock_size * (zoom + 0.73) + tip) * scale).ceil() as i32;
+        let edge = ((s.pref.dock_size * (zoom + 0.73) + tip + s.pref.style.margin - 5.) * scale)
+            .ceil() as i32;
         match self {
             Top => at(x, y, w, (36. * scale).ceil() as i32),
             Dock => match s.pref.side {
@@ -179,14 +180,15 @@ impl Role {
                 let span = w as f32 / scale;
                 let count = s.dock_items.len() as f32;
                 let size = s.dock_icon_size(span, count);
-                let dock_width = size * (count * 55.36 / 42. + 1.025 + (zoom - 1.) * 3.35);
+                let dock_width = size * (s.pref.style.dock_units(count) + (zoom - 1.) * 3.35);
                 let left = if s.pref.side == 1 {
-                    s.pref.dock_size * 1.75 + 14.
+                    s.pref.dock_size * 1.75 + 9. + s.pref.style.margin
                 } else {
                     10.
                 };
-                let bottom = if s.pref.side == 0 && (span - dock_width) * 0.5 < 144. {
-                    size * (1.0 + zoom).max(1.75) + 14.
+                let bottom = if s.pref.side == 0 && s.pref.style.dock_start(span, dock_width) < 144.
+                {
+                    size * (1.0 + zoom).max(1.75) + 9. + s.pref.style.margin
                 } else {
                     12.
                 };
@@ -421,7 +423,31 @@ impl Drop for View {
     }
 }
 impl View {
-    pub fn create(role: Role, index: usize, d: Display, s: &State, art: &Art) -> Result<Self> {
+    pub fn create(
+        role: Role,
+        index: usize,
+        d: Display,
+        s: &State,
+        art: &Art,
+        cache: &mut crate::paint::LauncherDevice,
+    ) -> Result<Self> {
+        if role == Overlay
+            && s.panel == Panel::Launchpad
+            && std::env::var_os("LUMA_SOFTWARE_LAUNCHER").is_none()
+            && let Ok(v) = Self::create_backend(role, index, d, s, art, Some(cache))
+        {
+            return Ok(v);
+        }
+        Self::create_backend(role, index, d, s, art, None)
+    }
+    fn create_backend(
+        role: Role,
+        index: usize,
+        d: Display,
+        s: &State,
+        art: &Art,
+        compose: Option<&mut crate::paint::LauncherDevice>,
+    ) -> Result<Self> {
         let rc = role.bounds(d, s);
         let (w, h) = (width(rc).max(1), height(rc).max(1));
         let (class, title, ex, style) = match role {
@@ -447,7 +473,13 @@ impl View {
             Overlay => (
                 PANEL_CLASS,
                 "Luma Launcher",
-                WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TOPMOST,
+                WS_EX_TOOLWINDOW
+                    | WS_EX_TOPMOST
+                    | if compose.is_some() {
+                        WS_EX_NOREDIRECTIONBITMAP
+                    } else {
+                        WS_EX_LAYERED
+                    },
                 WS_POPUP,
             ),
             _ => (
@@ -481,7 +513,9 @@ impl View {
         let setup = (|| -> Result<_> {
             let layer = ex.contains(WS_EX_LAYERED);
 
-            let c = if layer {
+            let c = if let Some(device) = compose {
+                Canvas::launcher(device, hwnd, w as u32, h as u32)?
+            } else if layer {
                 Canvas::new(None, w as u32, h as u32)?
             } else {
                 Canvas::shell(hwnd, w as u32, h as u32)?
@@ -670,6 +704,10 @@ impl View {
             self.art = Self::art_for(self.role, src, &self.canvas)?;
         }
         self.context(s, d);
+        if !self.visible && self.role == Overlay && s.panel == Panel::Launchpad {
+            // Creating the popup must not consume any of the entrance animation.
+            s.panel_since = Instant::now();
+        }
         s.animating = false;
         if matches!(self.role, Dock | Overlay) {
             s.arrange_dock();
@@ -699,6 +737,7 @@ impl View {
         }
         let c = &self.canvas;
         let origin = d.local(self.rc.left, self.rc.top, s.scale);
+        s.surface_origin = origin;
         if self.role.bar() {
             s.hits = ui::edge(s, c, &self.art, self.role == Top, origin);
         } else {
@@ -720,7 +759,19 @@ impl View {
             ui::scene(s, c, &self.art, scene);
             c.reset();
         }
-        c.end()?;
+        if let Err(err) = c.end() {
+            self.finish(s);
+            if !self.canvas.composed() {
+                return Err(err);
+            }
+            // Device loss during a transition should only replace the popup.
+            let mut fallback = Self::create_backend(self.role, self.display, d, s, src, None)?;
+            fallback.pointer = self.pointer;
+            fallback.hover = self.hover;
+            std::mem::swap(&mut fallback.motion, &mut self.motion);
+            *self = fallback;
+            return self.paint(s, d, src);
+        }
         if let Some(ref mut dib) = self.dib {
             dib.paint(self.hwnd, c, self.rc)?;
         } else {

@@ -166,6 +166,46 @@ pub fn render(dir: &Path, all: bool) -> Output {
     s.show_panel(Panel::Menu(Menu::Apple), r(8., 1., 39., 32.));
     s.dock_amount = 0.;
     snapshot("Menu", dir, &mut s, &c, &art)?;
+    let mut glass = fixture();
+    glass.material = crate::glass::Pack::find(None);
+    if glass.material.is_some() {
+        glass.pref.style.enabled = true;
+        glass.pref.style.bar = 1;
+        glass.pref.style.indicator = 2;
+        glass.pref.style.rounding = 0.96;
+        glass.pref.widgets = [true; 4];
+        glass.pref.english = false;
+        glass.pref.time24 = true;
+        glass.open_win(Settings);
+        glass.page(Page::Plugins);
+        glass.wins[0].b = glass.wins[0].b.shift(-104., -32.);
+        glass.show_panel(Panel::Center, Rect::default());
+        snapshot("LiquidGlass", dir, &mut glass, &c, &art)?;
+        glass.dismiss();
+        glass.pref.style.finish = 2;
+        glass.pref.theme = 1;
+        glass.page(Page::Dock);
+        snapshot("LiquidDock", dir, &mut glass, &c, &art)?;
+        glass.pref.style.finish = 1;
+        glass.pref.theme = 0;
+        glass.wins.clear();
+        glass.open_win(Finder);
+        snapshot("LiquidFinder", dir, &mut glass, &c, &art)?;
+        #[cfg(windows)]
+        {
+            glass.shell = true;
+            glass.update_folders(vec![
+                r"C:\Users\Alex\Проекты".into(),
+                r"C:\Users\Alex\Фото".into(),
+                r"C:\Users\Alex\Снимки экрана".into(),
+            ]);
+            snapshot("LiquidQuickAccess", dir, &mut glass, &c, &art)?;
+            glass.shell = false;
+        }
+        glass.wins.clear();
+        glass.show_panel(Panel::Launchpad, Rect::default());
+        snapshot("LiquidLauncher", dir, &mut glass, &c, &art)?;
+    }
     if !all {
         return Ok(());
     }

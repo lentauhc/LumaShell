@@ -1,6 +1,9 @@
 //! Direct2D and DirectWrite. Device resources live on the UI thread, and can all
 //! be recreated from CPU assets after a display switch or D2DERR_RECREATE_TARGET.
+mod composition;
 use crate::geom::*;
+use composition::Composition;
+pub use composition::LauncherDevice;
 use std::{cell::RefCell, collections::HashMap, mem::ManuallyDrop, path::Path};
 use windows::{
     Win32::{
@@ -48,6 +51,7 @@ pub struct Canvas {
     target: ID2D1RenderTarget,
     brush: ID2D1SolidColorBrush,
     hardware: Option<ID2D1HwndRenderTarget>,
+    composition: Option<Composition>,
     buffer: Option<IWICBitmap>,
     gradients: RefCell<HashMap<[u32; 4], ID2D1LinearGradientBrush>>,
     formats: RefCell<HashMap<(u32, Face, bool), IDWriteTextFormat>>,
@@ -83,6 +87,23 @@ impl Canvas {
     pub fn shell(hwnd: HWND, width: u32, height: u32) -> Result<Self> {
         Self::create(Some(hwnd), width, height, D2D1_PRESENT_OPTIONS_IMMEDIATELY)
     }
+    pub fn launcher(
+        cache: &mut LauncherDevice,
+        hwnd: HWND,
+        width: u32,
+        height: u32,
+    ) -> Result<Self> {
+        let fac: ID2D1Factory =
+            unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)? };
+        let (composition, target) = Composition::new(cache, &fac, hwnd, width, height)?;
+        Self::with_target(fac, target, None, None, Some(composition))
+    }
+    pub fn share_device(&self, cache: &mut LauncherDevice) {
+        let _ = cache.reuse(&self.target);
+    }
+    pub fn composed(&self) -> bool {
+        self.composition.is_some()
+    }
     fn create(
         hwnd: Option<HWND>,
         width: u32,
@@ -91,7 +112,6 @@ impl Canvas {
     ) -> Result<Self> {
         unsafe {
             let fac: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
-            let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
             let mut hardware = None;
             let mut buffer = None;
             let target: ID2D1RenderTarget = if let Some(hwnd) = hwnd {
@@ -132,6 +152,18 @@ impl Canvas {
                 buffer = Some(b);
                 rt
             };
+            Self::with_target(fac, target, hardware, buffer, None)
+        }
+    }
+    fn with_target(
+        fac: ID2D1Factory,
+        target: ID2D1RenderTarget,
+        hardware: Option<ID2D1HwndRenderTarget>,
+        buffer: Option<IWICBitmap>,
+        composition: Option<Composition>,
+    ) -> Result<Self> {
+        unsafe {
+            let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
             target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
             let brush = target.CreateSolidColorBrush(&BLACK.native(), None)?;
             Ok(Self {
@@ -140,6 +172,7 @@ impl Canvas {
                 target,
                 brush,
                 hardware,
+                composition,
                 buffer,
                 gradients: Default::default(),
                 formats: Default::default(),
@@ -226,7 +259,17 @@ impl Canvas {
     pub fn end(&self) -> Result<()> {
         unsafe {
             debug_assert_eq!(self.depth.get(), 0);
-            self.target.EndDraw(None, None)
+            if self.composed()
+                && let Some((caret, color, true)) = self.search_caret.get()
+            {
+                self.target.SetDpi(96., 96.);
+                self.rect(caret, color);
+            }
+            self.target.EndDraw(None, None)?;
+            if let Some(composition) = &self.composition {
+                composition.present()?;
+            }
+            Ok(())
         }
     }
     fn ink(&self, c: Color) -> &ID2D1SolidColorBrush {

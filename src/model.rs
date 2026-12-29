@@ -134,6 +134,7 @@ pub enum Menu {
     Desktop,
     Dock,
     FileItem,
+    FolderLink,
     Launcher,
     Sort,
 }
@@ -178,6 +179,21 @@ pub enum Icon {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Toggle {
+    Contrast,
+    GlassDock,
+    GlassBar,
+    GlassWindows,
+    GlassMenus,
+    GlassWidgets,
+    GlassIcons,
+    Separator,
+    Bounce,
+    Downloads,
+    Trash,
+    MenuLabels,
+    AppName,
+    Labels,
+    LabelPlate,
     Fx(usize),
     WallpaperPause,
     WallpaperPower,
@@ -187,6 +203,8 @@ pub enum Toggle {
     StartKeys,
     FolderRouting,
     SyncPins,
+    #[cfg(windows)]
+    QuickAccess,
     Login,
     Enlarge,
     Hide,
@@ -216,6 +234,14 @@ pub enum Toggle {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Slide {
+    Shine,
+    Refraction,
+    DockGap,
+    DockMargin,
+    Rounding,
+    DockTint,
+    BarShade,
+    IconScale,
     Input(crate::settings_db::InputSetting),
     Size,
     Zoom,
@@ -234,7 +260,16 @@ impl Slide {
             Self::Size => (28. + 50. * x).round(),
             Self::Zoom => 1.1 + x,
             Self::Brightness(_) => (x * 100.).round() / 100.,
-            Self::Glass | Self::Volume => x,
+            Self::DockGap => (6. + 64. * x).round() / 100.,
+            Self::DockMargin => (28. * x).round(),
+            Self::IconScale => (65. + 50. * x).round() / 100.,
+            Self::Shine
+            | Self::Refraction
+            | Self::Rounding
+            | Self::DockTint
+            | Self::BarShade
+            | Self::Glass
+            | Self::Volume => x,
         }
     }
 }
@@ -290,6 +325,12 @@ pub enum Edit {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Act {
+    GlassPlugin,
+    Finish(u8),
+    DockAlign(u8),
+    Indicator(u8),
+    BarLook(u8),
+    ResetStyle,
     Plugin(usize),
     TrayItem(u64),
     Speed(u8),
@@ -464,8 +505,19 @@ pub struct PrefView {
     pub back: Vec<Page>,
     pub forward: Vec<Page>,
 }
+// A swipe changes page and selection every frame, not the list of apps.
+pub struct GridCache {
+    query: String,
+    category: u8,
+    english: bool,
+    shell: bool,
+    count: usize,
+    dock: Vec<Pin>,
+    icons: Vec<Icon>,
+}
 #[derive(Default)]
 pub struct Search {
+    pub grid: std::cell::RefCell<Option<GridCache>>,
     pub text: String,
     pub sel: usize,
     pub page: usize,
@@ -531,6 +583,7 @@ pub enum Effect {
     Minimize,
     Wallpaper(usize),
     ChoosePicture,
+    ChooseGlass,
     Copy(String),
     Paste,
     Job(Job),
@@ -538,8 +591,21 @@ pub enum Effect {
     Resize,
     RefreshTasks,
 }
+pub fn same_folder(a: &std::path::Path, b: &std::path::Path) -> bool {
+    a == b
+        || cfg!(windows) && a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+}
+#[derive(Default)]
+pub struct QuickAccess {
+    pub paths: Vec<PathBuf>,
+    extra: Vec<usize>,
+    #[cfg(windows)]
+    pub reading: bool,
+}
 pub struct State {
     pub plugins: crate::host::session::plugins::Plugins,
+    pub material: Option<crate::glass::Pack>,
+    pub surface_origin: Point,
     pub brightness: crate::host::session::brightness::Brightness,
     pub pref: Prefs,
     pub screen: Rect,
@@ -573,6 +639,7 @@ pub struct State {
     pub panel: Panel,
     pub anchor: Rect,
     pub menu_target: Icon,
+    pub menu_folder: Option<PathBuf>,
     pub panel_since: Instant,
     pub pointer: Point,
     pub hover: Act,
@@ -588,6 +655,7 @@ pub struct State {
     pub programs: Vec<Link>,
     pub tasks: Vec<Task>,
     pub folders: Vec<PathBuf>,
+    pub quick: QuickAccess,
     pub finder: Folder,
     pub browser: crate::finder::BrowserState,
     pub desktop: Folder,
@@ -651,11 +719,14 @@ impl State {
             on_desktop: true,
             layout: Default::default(),
             plugins: Default::default(),
+            material: None,
+            surface_origin: pt(0., 0.),
             brightness: Default::default(),
             nav: None,
             panel: Panel::Closed,
             anchor: Rect::default(),
             menu_target: Icon::Empty,
+            menu_folder: None,
             panel_since: now,
             pointer: pt(-200., -200.),
             hover: Act::None,
@@ -671,6 +742,7 @@ impl State {
             programs: vec![],
             tasks: vec![],
             folders: vec![],
+            quick: Default::default(),
             finder: Folder::default(),
             browser: Default::default(),
             desktop: Folder::default(),
@@ -859,8 +931,12 @@ impl State {
                 }
             }
         }
-        v.push(Icon::Local(Downloads));
-        v.push(Icon::Local(Trash));
+        if self.pref.style.downloads {
+            v.push(Icon::Local(Downloads));
+        }
+        if self.pref.style.trash {
+            v.push(Icon::Local(Trash));
+        }
         v
     }
     pub fn work_area(&self) -> Rect {
@@ -879,6 +955,11 @@ impl State {
                 + 12.
         } else {
             self.dock_area.h.min(self.dock_area.w).max(58.) + 12.
+        };
+        let space = if self.pref.hide {
+            space
+        } else {
+            space + self.pref.style.margin - 5.
         };
         match self.pref.side {
             1 => r(space, 38., w - space - 6., h - 44.),
@@ -940,12 +1021,51 @@ impl State {
             })
             .unwrap_or_default()
     }
-    pub fn folder_at(&self, i: usize) -> Option<&PathBuf> {
-        if i < self.folders.len() {
-            self.folders.get(i)
-        } else {
-            self.pref.pinned_dirs.get(i - self.folders.len())
+    pub fn sync_folders(&self) -> bool {
+        cfg!(windows) && self.shell && self.pref.sync_quick_access
+    }
+    #[cfg(windows)]
+    pub fn update_folders(&mut self, paths: Vec<PathBuf>) {
+        let mut extra = Vec::new();
+        let mut seen = HashSet::new();
+        for p in self.folders.iter().chain(&self.pref.pinned_dirs) {
+            seen.insert(p.to_string_lossy().to_lowercase());
         }
+        for (i, p) in paths.iter().enumerate() {
+            if p.is_absolute() && seen.insert(p.to_string_lossy().to_lowercase()) {
+                extra.push(i);
+            }
+        }
+        self.quick.paths = paths;
+        self.quick.extra = extra;
+    }
+    pub fn folder_pinned(&self, path: &std::path::Path) -> bool {
+        self.pref.pinned_dirs.iter().any(|p| same_folder(p, path))
+            || self.sync_folders() && self.quick.paths.iter().any(|p| same_folder(p, path))
+    }
+    pub fn folder_count(&self) -> usize {
+        self.folders.len()
+            + self.pref.pinned_dirs.len()
+            + if self.sync_folders() {
+                self.quick.extra.len()
+            } else {
+                0
+            }
+    }
+    pub fn folder_at(&self, i: usize) -> Option<&PathBuf> {
+        if let Some(p) = self.folders.get(i) {
+            return Some(p);
+        }
+        let i = i - self.folders.len();
+        if let Some(p) = self.pref.pinned_dirs.get(i) {
+            return Some(p);
+        }
+        if !self.sync_folders() {
+            return None;
+        }
+        self.quick
+            .paths
+            .get(*self.quick.extra.get(i - self.pref.pinned_dirs.len())?)
     }
     pub fn text(&self, f: Field) -> &str {
         match f {
@@ -984,7 +1104,42 @@ impl State {
         self.work.editor.focus(f, &txt, all);
         self.blink = Instant::now();
     }
+    pub fn set_catalog(&mut self, links: Vec<Link>) {
+        self.search.grid.get_mut().take();
+        self.programs = links;
+        self.loaded = true;
+        if self.shell && self.pref.sync_pins {
+            self.import_pins(false);
+        }
+    }
     pub fn apps(&self) -> Vec<Icon> {
+        if !matches!(self.panel, Panel::Launchpad | Panel::Menu(Menu::Launcher)) {
+            return self.collect_apps();
+        }
+        let search = &self.search;
+        if let Some(cached) = search.grid.borrow().as_ref()
+            && cached.query == search.text
+            && cached.category == search.category
+            && cached.english == self.en()
+            && cached.shell == self.shell
+            && cached.count == self.programs.len()
+            && cached.dock == self.pref.dock
+        {
+            return cached.icons.clone();
+        }
+        let icons = self.collect_apps();
+        search.grid.replace(Some(GridCache {
+            query: search.text.clone(),
+            category: search.category,
+            english: self.en(),
+            shell: self.shell,
+            count: self.programs.len(),
+            dock: self.pref.dock.clone(),
+            icons: icons.clone(),
+        }));
+        icons
+    }
+    fn collect_apps(&self) -> Vec<Icon> {
         let q = self.search.text.trim().to_lowercase();
         let cat = self.search.category;
         let mut icons = Vec::new();
@@ -1085,7 +1240,7 @@ impl State {
                 v.push(Match::Prefs(pg))
             }
         }
-        for i in 0..self.folders.len() + self.pref.pinned_dirs.len() {
+        for i in 0..self.folder_count() {
             if self.folder_label(i).to_lowercase().contains(&q) {
                 v.push(Match::Folder(i))
             }
@@ -1203,6 +1358,59 @@ impl Link {
     }
 }
 impl State {
+    #[cfg(windows)]
+    pub fn pins_reply(&mut self, reply: crate::platform::pins::Answer) -> bool {
+        use crate::platform::pins::Answer;
+        match reply {
+            Answer::Taskbar(true) => {
+                self.effects.push(Effect::Job(Job::ReloadPrograms));
+                false
+            }
+            Answer::Taskbar(false) => {
+                self.notify(
+                    self.t(
+                        "Dock обновлён. Windows не подтвердила изменение закрепления.",
+                        "Dock updated. Windows did not confirm the pin change.",
+                    ),
+                    None,
+                );
+                true
+            }
+            Answer::Folders(result) => {
+                self.quick.reading = false;
+                if let Some(paths) = result
+                    && paths != self.quick.paths
+                {
+                    self.update_folders(paths);
+                    return self.sync_folders()
+                        && (self.win(Finder).is_some() || self.panel == Panel::Spotlight);
+                }
+                false
+            }
+            Answer::Folder { path, pin, ok } => {
+                if ok {
+                    let mut paths = std::mem::take(&mut self.quick.paths);
+                    paths.retain(|p| !same_folder(p, &path));
+                    if pin {
+                        paths.push(path);
+                    } else {
+                        self.pref.pinned_dirs.retain(|p| !same_folder(p, &path));
+                        self.mark();
+                    }
+                    self.update_folders(paths);
+                } else {
+                    self.notify(
+                        self.t(
+                            "Проводник не смог изменить быстрый доступ.",
+                            "Explorer could not update Quick access.",
+                        ),
+                        None,
+                    );
+                }
+                true
+            }
+        }
+    }
     pub fn import_pins(&mut self, force: bool) {
         let mut windows: Vec<_> = self
             .programs
@@ -1216,32 +1424,53 @@ impl State {
             .map(|(_, l)| l.key.clone())
             .take(56)
             .collect();
-        if !force
-            && keys == self.pref.last_windows_pins
-            && self.pref.dock.contains(&Pin::Local(Settings))
-        {
+        if !force && keys == self.pref.last_windows_pins {
             return;
         }
-        let mut pins = vec![Pin::Local(Finder), Pin::Local(Apps)];
-        for k in &keys {
-            let p = Pin::Windows(k.clone());
-            if !pins.contains(&p) {
-                pins.push(p)
-            }
-        }
-        if !force && !self.pref.last_windows_pins.is_empty() {
-            for p in &self.pref.dock {
-                if matches!(p,Pin::Windows(k) if self.pref.last_windows_pins.contains(k))
-                    || *p == Pin::Local(Settings)
-                {
-                    continue;
+        let prev = &self.pref.last_windows_pins;
+        let mut pins = if force {
+            // Explicit "Restore Windows order" also removes the demonstration
+            // apps of a standalone workspace.
+            let mut fresh = vec![Pin::Local(Finder), Pin::Local(Apps)];
+            fresh.extend(keys.iter().cloned().map(Pin::Windows));
+            fresh.push(Pin::Local(Settings));
+            fresh
+        } else {
+            // An incoming change can remove only pins previously imported from
+            // Explorer. Do not flush Luma-only icons or a custom Dock order.
+            let mut pins = self.pref.dock.clone();
+            let ordered = pins
+                .iter()
+                .filter_map(|p| match p {
+                    Pin::Windows(k) if prev.contains(k) => Some(k),
+                    _ => None,
+                })
+                .eq(prev.iter());
+            pins.retain(|p| !matches!(p,Pin::Windows(k) if prev.contains(k) && !keys.contains(k)));
+            for k in &keys {
+                let p = Pin::Windows(k.clone());
+                if !prev.contains(k) && !pins.contains(&p) && pins.len() < 64 {
+                    let at = pins
+                        .iter()
+                        .position(|p| *p == Pin::Local(Settings))
+                        .unwrap_or(pins.len());
+                    pins.insert(at, p);
                 }
-                if !pins.contains(p) && pins.len() < 63 {
-                    pins.push(p.clone());
+            }
+            if ordered && !prev.is_empty() {
+                let present = |k: &&String| pins.contains(&Pin::Windows((*k).clone()));
+                let wanted = keys.iter().filter(present).cloned().collect::<Vec<_>>();
+                let slots = pins
+                    .iter_mut()
+                    .filter(|p| matches!(p,Pin::Windows(k) if keys.contains(k)));
+                for (slot, k) in slots.zip(wanted) {
+                    *slot = Pin::Windows(k);
                 }
             }
-        }
-        pins.push(Pin::Local(Settings));
+            pins
+        };
+        let mut seen = HashSet::new();
+        pins.retain(|p| seen.insert(p.clone()));
         self.pref.last_windows_pins = keys;
         self.pref.dock = pins;
         self.mark();

@@ -354,6 +354,11 @@ pub(super) struct Router {
     public_desktop: Option<Watch>,
     public_path: Option<PathBuf>,
     pins: Vec<u8>,
+    pin_poll: Option<Instant>,
+    quick: Option<Watch>,
+    recent_path: Option<PathBuf>,
+    quick_poll: Option<Instant>,
+    quick_dirty: bool,
     poll: Option<Instant>,
 }
 impl Router {
@@ -400,15 +405,45 @@ impl Session {
         {
             s.reread(Apps);
         }
+        if s.pref.sync_pins && r.pin_poll.is_none_or(|t| t.elapsed().as_millis() >= 750) {
+            r.pin_poll = Some(Instant::now());
+            let pins = platform::pin_blob();
+            if !pins.is_empty() && pins != r.pins {
+                r.pins = pins;
+                s.effects.push(Effect::Job(Job::ReloadPrograms));
+            }
+        }
+        if s.sync_folders() {
+            let path = r.recent_path.get_or_insert_with(|| {
+                let root = platform::known(&windows::Win32::UI::Shell::FOLDERID_Recent);
+                if root.is_absolute() {
+                    root.join("AutomaticDestinations")
+                } else {
+                    PathBuf::new()
+                }
+            });
+            r.quick_dirty |= !path.as_os_str().is_empty() && Watch::changed(&mut r.quick, path);
+            let visible =
+                s.win(Finder).is_some_and(|w| !w.minimized) || s.panel == Panel::Spotlight;
+            if !s.quick.reading
+                && (r.quick_poll.is_none()
+                    || visible
+                        && r.quick_poll.is_some_and(|at| {
+                            at.elapsed().as_secs() >= if r.quick_dirty { 2 } else { 120 }
+                        }))
+            {
+                r.quick_dirty = false;
+                r.quick_poll = Some(Instant::now());
+                s.quick.reading = true;
+                s.effects
+                    .push(Effect::Job(Job::Pins(platform::pins::Request::ReadFolders)));
+            }
+        } else {
+            r.quick = None;
+            r.quick_poll = None;
+        }
         if r.poll.is_none_or(|clock| clock.elapsed().as_secs() >= 4) {
             r.poll = Some(Instant::now());
-            if s.pref.sync_pins {
-                let pins = platform::pin_blob();
-                if !pins.is_empty() && pins != r.pins {
-                    r.pins = pins;
-                    s.effects.push(Effect::Job(Job::ReloadPrograms));
-                }
-            }
             let open = explorer_windows();
             r.known.retain(|id| open.contains(id));
             if !s.pref.route_folders {

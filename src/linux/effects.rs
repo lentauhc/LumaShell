@@ -144,23 +144,33 @@ impl Host {
                         self.render = true;
                     }
                 }
-                Effect::ChoosePicture => {
+                Effect::ChoosePicture | Effect::ChooseGlass => {
+                    let glass = matches!(effect, Effect::ChooseGlass);
                     let parent = self
                         .views
                         .iter()
                         .find(|v| v.role == Client(Settings))
                         .map(|v| &v.win);
                     let dlg = gtk::FileChooserNative::new(
-                        Some(s.t("Выберите обои", "Select wallpaper")),
+                        Some(if glass {
+                            "Liquid Glass · Luma"
+                        } else {
+                            s.t("Выберите обои", "Select wallpaper")
+                        }),
                         parent,
                         gtk::FileChooserAction::Open,
                         None,
                         None,
                     );
                     let filter = gtk::FileFilter::new();
-                    filter.set_name(Some(s.t("Изображения и видео", "Images and videos")));
-                    filter.add_mime_type("image/*");
-                    filter.add_mime_type("video/*");
+                    if glass {
+                        filter.set_name(Some("LumaGlass.luma"));
+                        filter.add_pattern("*.luma");
+                    } else {
+                        filter.set_name(Some(s.t("Изображения и видео", "Images and videos")));
+                        filter.add_mime_type("image/*");
+                        filter.add_mime_type("video/*");
+                    }
                     dlg.add_filter(filter);
                     glib::MainContext::default().spawn_local(async move {
                         let d = dlg;
@@ -168,7 +178,14 @@ impl Host {
                         if result == gtk::ResponseType::Accept
                             && let Some(p) = d.filename()
                         {
-                            queue(0, Event::Command(Command::SetWallpaper(p)));
+                            queue(
+                                0,
+                                Event::Command(if glass {
+                                    Command::ImportGlass(p)
+                                } else {
+                                    Command::SetWallpaper(p)
+                                }),
+                            );
                         }
                         d.destroy();
                     });

@@ -14,6 +14,9 @@ use windows::{
 };
 
 mod audio;
+pub(crate) fn glass_digest(bytes: &[u8], expected: &str) -> bool {
+    updates::matches_sha256(bytes, expected)
+}
 const NAMES: [&str; PLUGIN_COUNT] = [
     "LumaTray.exe",
     "LumaAnimations.dll",

@@ -374,6 +374,8 @@ fn scan_dir(path: &Path, hidden: bool, app: App) -> std::io::Result<Vec<File>> {
     Ok(out)
 }
 pub enum Job {
+    #[cfg(windows)]
+    Pins(platform::pins::Request),
     Settings,
     Media(crate::media::Transport),
     Read(App, u64, PathBuf, bool),
@@ -383,6 +385,8 @@ pub enum Job {
     ReloadPrograms,
 }
 pub enum Reply {
+    #[cfg(windows)]
+    Pins(platform::pins::Answer),
     FileResult(bool),
     Settings(crate::settings_db::Catalog),
     Track(crate::media::Track),
@@ -455,6 +459,25 @@ impl Workers {
                 }
             }
         });
+        // Explorer verbs may load extensions. Keep them off both the event
+        // loop and the file / application icon workers. Preserve click order.
+        #[cfg(windows)]
+        let pins = {
+            let (pins, pin_jobs) = mpsc::channel();
+            let output = tx.clone();
+            thread::spawn(move || {
+                let _com = platform::Apartment::new();
+                for request in pin_jobs {
+                    if output
+                        .send(Reply::Pins(platform::pins::execute(request)))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            });
+            pins
+        };
         let (refresh, list_rx) = mpsc::channel::<Option<String>>();
         let apps = tx.clone();
         let _ = refresh.send(None);
@@ -525,6 +548,11 @@ impl Workers {
                             let _ =
                                 output.send(Reply::Settings(crate::settings_db::Catalog::read()));
                         });
+                        continue;
+                    }
+                    #[cfg(windows)]
+                    Job::Pins(cmd) => {
+                        let _ = pins.send(cmd);
                         continue;
                     }
                     Job::ReloadPrograms => {

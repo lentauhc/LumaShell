@@ -283,6 +283,7 @@ pub struct Art {
     pub silk: Bitmap,
     pub wall: Bitmap,
     pub frost: Bitmap,
+    pub lens: std::cell::OnceCell<Bitmap>,
     pub samples: Vec<Bitmap>,
     pub logo: Bitmap,
     icons: [std::cell::OnceCell<Bitmap>; 23],
@@ -339,6 +340,7 @@ impl Art {
             logo,
             icons,
             extra: Default::default(),
+            lens: Default::default(),
             photo: None,
             wall_id: 0,
         };
@@ -376,6 +378,7 @@ impl Art {
             logo,
             samples: Vec::new(),
             extra: Default::default(),
+            lens: Default::default(),
             photo: None,
             wall_id: self.wall_id,
         })

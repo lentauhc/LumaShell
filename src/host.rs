@@ -334,6 +334,7 @@ impl Host {
         s.status = platform::status();
         s.system = platform::Machine::detect();
         s.folders = platform::folders();
+        s.load_glass();
         s.dpi = unsafe { GetDpiForWindow(hwnd) } as f32 / 96.;
         s.resize(size.0, size.1);
         if s.pref.show_desktop
@@ -530,12 +531,16 @@ impl Host {
                     self.render |= s.track != t;
                     s.track = t;
                 }
+                Reply::Pins(answer) => {
+                    self.render |= s.pins_reply(answer);
+                }
                 Reply::Catalog(links) => {
-                    s.programs = links;
-                    s.loaded = true;
-                    if s.shell && s.pref.sync_pins {
-                        s.import_pins(false);
+                    if links.is_empty() {
+                        // A failed Explorer enumeration is not a request to clear the user's Dock.
+                        s.loaded = true;
+                        continue;
                     }
+                    s.set_catalog(links);
                     self.render = true;
                 }
                 Reply::Icon(key, px) => {
@@ -665,6 +670,14 @@ impl Host {
                         s.mark();
                     }
                 }
+                Effect::ChooseGlass => {
+                    if !TESTING.get()
+                        && let Ok(path) = platform::pick_glass(self.hwnd)
+                    {
+                        s.import_glass(&path);
+                        self.render = true;
+                    }
+                }
                 Effect::ChoosePicture => {
                     if !TESTING.get()
                         && let Ok(path) = platform::pick_image(self.hwnd)
@@ -694,7 +707,7 @@ impl Host {
                         s.caret_visible(&self.canvas);
                     }
                 }
-                Effect::Job(Job::Media(_)) if TESTING.get() => (),
+                Effect::Job(Job::Media(_) | Job::Pins(_)) if TESTING.get() => (),
                 Effect::Job(job) => {
                     let _ = self.workers.send.send(job);
                 }

@@ -23,7 +23,9 @@ impl Ui<'_> {
         let area = s.work_area();
         let top = (s.screen.h * 0.063).clamp(20., 76.);
         let head = r(area.cx() - 193., top, 386., 42.);
-        c.round(head, 21., BLACK.a(0.23));
+        if !self.liquid(Surface::Search, s.screen, head, 21., true) {
+            c.round(head, 21., BLACK.a(0.23));
+        }
         c.rim(head, 21., WHITE.a(0.28), 1.);
         c.sym(
             "\u{e721}",
@@ -54,6 +56,10 @@ impl Ui<'_> {
             self.region(x, Act::Clear(Field::Query));
         }
         let tabs = head.row(52., 30.).centered(358., 30.);
+        if self.material(Surface::Search).is_some() {
+            c.round(tabs, 15., BLACK.a(0.15));
+            self.glass_control(tabs, 15.);
+        }
         let labels = [
             t("Все", "All"),
             "Luma",
@@ -111,9 +117,14 @@ impl Ui<'_> {
                     cell_w,
                     cell_h,
                 );
+                // During a swipe the two page ranges overlap the viewport,
+                // but most of the cells on one of them are completely offscreen.
+                if b.end() <= 0. || b.x >= s.screen.w {
+                    continue;
+                }
                 let act = Act::Launch(icon);
                 let sel = i + q.capacity * page == q.sel && (!q.text.is_empty() || q.sel != 0);
-                let active = self.over(b, act);
+                let active = !s.plugins.swipe && self.over(b, act);
                 if sel || active {
                     c.round(b.inset(6.), 23., WHITE.a(if active { 0.14 } else { 0.08 }));
                     if sel {
@@ -121,7 +132,9 @@ impl Ui<'_> {
                     }
                 }
                 let a = b.sq(d * scale).shift(0., -11.);
-                self.app_icon(icon, if active { a.inset(-2.) } else { a });
+                let a = if active { a.inset(-2.) } else { a };
+                self.app_icon(icon, a);
+                self.icon_gloss(a, Surface::Search);
                 let z = r(b.x + 4., a.bot() + 6., b.w - 8., 24.);
                 let title = s.title(icon);
                 c.ctr(title, z.shift(0., 1.), 14., BLACK.a(0.48));

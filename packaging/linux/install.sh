@@ -24,4 +24,5 @@ install -Dm755 helpers "$root/usr/share/luma-shell/helpers"
 for file in ../../assets/LUCIDE-LICENSE ../../THIRD-PARTY-NOTICES.txt ../../LINUX-NOTICES.txt; do
     install -Dm644 "$file" "$root/usr/share/licenses/luma-shell/$(basename "$file")"
 done
+install -Dm644 ../../GLASS.md "$root/usr/share/doc/luma-shell/GLASS.md"
 install -Dm644 ../../LINUX.md "$root/usr/share/doc/luma-shell/README.md"

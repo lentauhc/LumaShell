@@ -5,6 +5,17 @@ impl State {
         let s = self;
         let t = |a, b| self.t(a, b);
         let a = s.active().unwrap_or(Finder);
+        let pin_label = |path: &std::path::Path| {
+            if s.sync_folders() && s.quick.paths.iter().any(|p| same_folder(p, path)) {
+                t("Открепить от быстрого доступа", "Unpin from Quick access")
+            } else if s.folder_pinned(path) {
+                t("Убрать из избранного", "Remove from Favorites")
+            } else if s.sync_folders() {
+                t("Закрепить в быстром доступе", "Pin to Quick access")
+            } else {
+                t("Добавить в избранное", "Add to Favorites")
+            }
+        };
         let mut opts = Vec::new();
         let mut item =
             |title: &str, key: &str, act: Act| opts.push((title.to_string(), key.to_string(), act));
@@ -580,9 +591,23 @@ impl State {
                     Act::Page(Page::Dock),
                 );
             }
+            Menu::FolderLink => {
+                if let Some(path) = &s.menu_folder {
+                    item(t("Открыть", "Open"), "", Act::File(F::Open));
+                    if s.sync_folders() || !s.folders.contains(path) {
+                        item(pin_label(path), "", Act::File(F::Pin));
+                    }
+                }
+            }
             Menu::FileItem => {
                 if s.shell {
                     let selected = s.file_source();
+                    if let Some(path) = &s.menu_folder
+                        && (s.sync_folders() || !s.folders.contains(path))
+                    {
+                        item(pin_label(path), "", Act::File(F::Pin));
+                        sep!();
+                    }
                     if let Some(f) = selected.picked() {
                         item(t("Открыть", "Open"), "Enter", Act::File(F::Open));
                         if f.kind == Kind::Dir {
@@ -693,15 +718,9 @@ impl State {
                     "",
                     Act::File(F::Explorer),
                 );
-                item(
-                    if s.pref.pinned_dirs.contains(&s.finder.path) {
-                        t("Убрать из избранного", "Remove from Favorites")
-                    } else {
-                        t("Добавить в избранное", "Add to Favorites")
-                    },
-                    "",
-                    Act::File(F::Pin),
-                );
+                if let Some(path) = &s.menu_folder {
+                    item(pin_label(path), "", Act::File(F::Pin));
+                }
             }
             Menu::Sort => {
                 for (name, sort) in [
@@ -741,7 +760,7 @@ impl Ui<'_> {
             Menu::Dock if s.pref.side == 2 => (s.anchor.x - w - 5., s.anchor.cy() - h * 0.5),
             Menu::Dock => (s.anchor.cx() - w / 2., s.anchor.y - h - 7.),
             Menu::Edit if s.anchor.h < 3. => (s.anchor.x, s.anchor.y),
-            Menu::Desktop | Menu::FileItem | Menu::Launcher => {
+            Menu::Desktop | Menu::FileItem | Menu::FolderLink | Menu::Launcher => {
                 (s.pointer_anchor().x, s.pointer_anchor().y)
             }
             Menu::Sort => (s.anchor.x - w + 25., s.anchor.bot() + 6.),
@@ -804,7 +823,20 @@ impl Ui<'_> {
         let b = r(s.screen.w - 371., 39., 356., h);
         self.panel(b, 28.);
         let card = |z: Rect| {
-            c.round(z, 19., p.raised.a(if p.dark { 0.55 } else { 0.68 }));
+            if self.material(Surface::Menu).is_some() {
+                let contrast = s.pref.style.contrast;
+                let op = if contrast {
+                    0.8
+                } else if p.dark {
+                    0.42
+                } else {
+                    0.36
+                };
+                c.round(z, 19., p.raised.a(op));
+                self.glass_control(z, 19.);
+            } else {
+                c.round(z, 19., p.raised.a(if p.dark { 0.55 } else { 0.68 }));
+            }
             c.rim(z, 19., WHITE.a(0.15), 1.);
         };
         let quick = |z: Rect, name: &str, sub: &str, ico: &str, col: Color, act: Act| {

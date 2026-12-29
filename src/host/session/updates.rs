@@ -145,9 +145,11 @@ fn verified(data: &[u8], offer: &Offer) -> bool {
     data.len() == offer.size && matches_digest(data, &offer.digest)
 }
 pub(super) fn matches_digest(data: &[u8], digest: &str) -> bool {
+    data.starts_with(b"MZ") && matches_sha256(data, digest)
+}
+pub(super) fn matches_sha256(data: &[u8], digest: &str) -> bool {
     let mut hash = [0u8; 32];
-    data.starts_with(b"MZ")
-        && unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, data, &mut hash) }.is_ok()
+    unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, data, &mut hash) }.is_ok()
         && hash.iter().map(|b| format!("{b:02x}")).collect::<String>() == digest
 }
 

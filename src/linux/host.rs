@@ -98,6 +98,7 @@ fn step() {
         let Some(host) = owned.as_mut() else {
             return;
         };
+        let frame_start = Instant::now();
         if let Err(e) = host.step() {
             eprintln!("Luma: {e}");
             host.done = true;
@@ -107,7 +108,10 @@ fn step() {
             return;
         }
         if host.needs_frame() && !FRAME_QUEUED.replace(true) {
-            glib::timeout_add_local_once(Duration::from_millis(15), || {
+            let delay = Duration::from_micros(16_667)
+                .saturating_sub(frame_start.elapsed())
+                .max(Duration::from_millis(1));
+            glib::timeout_add_local_once(delay, || {
                 FRAME_QUEUED.set(false);
                 step();
             });
@@ -188,6 +192,7 @@ impl Host {
         state.init_plugins();
         state.system = platform::Machine::detect();
         state.folders = platform::folders();
+        state.load_glass();
         state.input = crate::settings_db::InputValues::current();
         state.effects.push(Effect::Job(Job::Settings));
         if state.pref.show_desktop {
@@ -335,11 +340,7 @@ impl Host {
             };
             match reply {
                 Reply::Catalog(list) => {
-                    s.programs = list;
-                    s.loaded = true;
-                    if s.shell && s.pref.sync_pins {
-                        s.import_pins(false);
-                    }
+                    s.set_catalog(list);
                     self.render = true;
                 }
                 Reply::Icon(key, Some(px)) => {

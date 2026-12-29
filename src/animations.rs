@@ -18,7 +18,11 @@ impl State {
     }
     pub fn animate_grid(&mut self) -> bool {
         let duration = self.duration();
-        let entry = self.fx(2) && self.panel_since.elapsed().as_secs_f32() < duration;
+        // The backdrop has its own fade, including when the optional icon
+        // animation is off. Always deliver a final, fully opaque frame.
+        let elapsed = self.panel_since.elapsed().as_secs_f32();
+        let entry = self.pref.motion && !self.demo
+            && (elapsed < 0.23 || self.fx(2) && elapsed < duration);
         if !self.fx(0) {
             self.plugins.page = self.search.page as f32;
             return entry;

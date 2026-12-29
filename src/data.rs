@@ -191,6 +191,124 @@ pub struct Stroke {
     pub thickness: f32,
     pub pts: Vec<[f32; 2]>,
 }
+/// Visual choices only. Resetting these never changes files or pinned apps.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Style {
+    pub enabled: bool,
+    pub finish: u8,
+    pub shine: f32,
+    pub refraction: f32,
+    pub contrast: bool,
+    pub glass_dock: bool,
+    pub glass_bar: bool,
+    pub glass_windows: bool,
+    pub glass_menus: bool,
+    pub glass_widgets: bool,
+    pub glass_icons: bool,
+    pub gap: f32,
+    pub margin: f32,
+    pub rounding: f32,
+    pub dock_tint: f32,
+    pub align: u8,
+    pub indicator: u8,
+    pub separator: bool,
+    pub bounce: bool,
+    pub downloads: bool,
+    pub trash: bool,
+    pub bar: u8,
+    pub bar_shade: f32,
+    pub menus: bool,
+    pub app_name: bool,
+    pub labels: bool,
+    pub label_plate: bool,
+    pub icon_scale: f32,
+}
+impl Default for Style {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            finish: 0,
+            shine: 0.90,
+            refraction: 0.80,
+            contrast: false,
+            glass_dock: true,
+            glass_bar: true,
+            glass_windows: true,
+            glass_menus: true,
+            glass_widgets: true,
+            glass_icons: true,
+            gap: 55.36 / 42. - 1.,
+            margin: 5.,
+            rounding: 0.57 / (1.715 + 1. / 42.) * 2.,
+            dock_tint: 0.,
+            align: 1,
+            indicator: 0,
+            separator: true,
+            bounce: true,
+            downloads: true,
+            trash: true,
+            bar: 0,
+            bar_shade: 0.,
+            menus: true,
+            app_name: true,
+            labels: true,
+            label_plate: false,
+            icon_scale: 1.,
+        }
+    }
+}
+impl Style {
+    fn normalize(&mut self) {
+        for field in [
+            &mut self.shine,
+            &mut self.refraction,
+            &mut self.rounding,
+            &mut self.dock_tint,
+            &mut self.bar_shade,
+        ] {
+            *field = field.clamp(0., 1.);
+        }
+        self.gap = self.gap.clamp(0.06, 0.7);
+        self.margin = self.margin.round().clamp(0., 28.);
+        self.icon_scale = self.icon_scale.clamp(0.65, 1.15);
+        for mode in [
+            &mut self.finish,
+            &mut self.align,
+            &mut self.indicator,
+            &mut self.bar,
+        ] {
+            *mode = (*mode).min(2);
+        }
+    }
+    pub fn tail(&self) -> usize {
+        self.downloads as usize + self.trash as usize
+    }
+    pub fn pitch(&self) -> f32 {
+        1. + self.gap
+    }
+    pub fn separator_gap(&self) -> f32 {
+        if self.separator && self.tail() > 0 {
+            0.585
+        } else {
+            0.
+        }
+    }
+    pub fn dock_units(&self, count: f32) -> f32 {
+        // Keep end padding independent of the distance between icons.
+        count * self.pitch() + 0.44 + (55.36 / 42. - 1. - self.gap) + self.separator_gap()
+    }
+    pub fn dock_start(&self, span: f32, length: f32) -> f32 {
+        let free = (span - length).max(0.);
+        let inset = free.min(18.).min(free * 0.5);
+        match self.align {
+            0 => inset,
+            2 => free - inset,
+            _ => free * 0.5,
+        }
+    }
+}
+
 pub const PLUGIN_COUNT: usize = 5;
 
 // Older profiles contain only Tray and Animations. Missing slots stay off.
@@ -204,6 +322,7 @@ fn read_plugins<'de, D: serde::Deserializer<'de>>(d: D) -> Result<[bool; PLUGIN_
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Prefs {
+    pub style: Style,
     pub english: bool,
     pub theme: u8,
     pub accent: usize,
@@ -218,6 +337,7 @@ pub struct Prefs {
     pub recent_wallpapers: Vec<PathBuf>,
     pub dock: Vec<Pin>,
     pub sync_pins: bool,
+    pub sync_quick_access: bool,
     pub route_folders: bool,
     pub start_keys: bool,
     pub bars: bool,
@@ -275,6 +395,7 @@ impl Default for Prefs {
             theme: 0,
             accent: 0,
             glass: 0.78,
+            style: Style::default(),
             wall: 0,
             picture: String::new(),
             wallpaper_fps: 30,
@@ -284,6 +405,7 @@ impl Default for Prefs {
             pause_covered: true,
             recent_wallpapers: vec![],
             sync_pins: true,
+            sync_quick_access: true,
             route_folders: true,
             start_keys: true,
             bars: true,
@@ -369,6 +491,7 @@ impl Prefs {
             Err(e) => return Err(e),
         };
         let mut pref = serde_json::from_slice::<Self>(&bytes)?;
+        pref.style.normalize();
         pref.wall = pref.wall.min(5);
         pref.wallpaper_fit = pref.wallpaper_fit.min(2);
         pref.wallpaper_fps = pref.wallpaper_fps.clamp(10, 60);

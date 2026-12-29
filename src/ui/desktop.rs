@@ -1,7 +1,4 @@
 use super::*;
-// Reference artwork: 42 px icons on a 55.36 px pitch.
-const SPACING: f32 = 55.36 / 42.;
-const GAP: f32 = SPACING - 1.;
 
 impl State {
     pub fn dock_icon_size(&self, span: f32, count: f32) -> f32 {
@@ -12,7 +9,7 @@ impl State {
         };
         self.pref
             .dock_size
-            .min((span - 18.).max(1.) / (count * SPACING + 1.025 + spare))
+            .min((span - 18.).max(1.) / (self.pref.style.dock_units(count) + spare))
     }
     pub fn arrange_dock(&mut self) {
         let icons = self.dock();
@@ -25,8 +22,10 @@ impl State {
         };
         let avail = span - 18.;
         let size = self.dock_icon_size(span, count);
-        let pitch = size * SPACING;
-        let base = pitch * count + size * 1.025;
+        let style = &self.pref.style;
+        let pitch = size * style.pitch();
+        let base = size * style.dock_units(count);
+        let resting = style.dock_start(span, base);
         let axis = if vertical {
             self.pointer.y - 38.
         } else {
@@ -37,9 +36,9 @@ impl State {
             2 => self.screen.w - self.pointer.x,
             _ => self.screen.h - self.pointer.y,
         };
-        let hovering = (axis - span * 0.5).abs() < base * 0.5 + 6.
+        let hovering = (axis - resting - base * 0.5).abs() < base * 0.5 + 6.
             && cross >= 0.
-            && cross < size * (1.75 + self.dock_amount * 0.58) + 6.
+            && cross < size * (1.75 + self.dock_amount * 0.58) + style.margin + 1.
             && matches!(self.panel, Panel::Closed | Panel::Launchpad)
             && self
                 .pressed
@@ -62,8 +61,8 @@ impl State {
         } else {
             1.
         };
-        if hovering {
-            let idx = ((axis - (span - base) / 2. - size * 0.85) / pitch).clamp(0., count - 1.);
+        if hovering && count > 0. {
+            let idx = ((axis - resting - size * 0.85) / pitch).clamp(0., count - 1.);
             if self.dock_amount < 0.03 {
                 self.dock_hover = idx
             } else {
@@ -91,8 +90,8 @@ impl State {
             .collect();
         let length = base + (scales.iter().sum::<f32>() - count) * size;
         let thickness = size * 1.715;
-        let edge = 5. - (1. - self.dock_visible) * (thickness + 11.);
-        let start = (span - length) / 2. + if vertical { 38. } else { 0. };
+        let edge = style.margin - (1. - self.dock_visible) * (thickness + 6. + style.margin);
+        let start = style.dock_start(span, length) + if vertical { 38. } else { 0. };
         let xy = |along: f32, depth: f32, w: f32, h: f32| match self.pref.side {
             1 => r(depth, along, h, w),
             2 => r(self.screen.w - depth - h, along, h, w),
@@ -102,8 +101,8 @@ impl State {
         self.dock_items.clear();
         let mut along = start + size * 0.36;
         for (i, item) in icons.into_iter().enumerate() {
-            if i + 2 == count as usize {
-                along += size * 0.585;
+            if i + style.tail() == count as usize {
+                along += size * style.separator_gap();
             }
             let d = size * scales[i];
             let mut jump = 0.;
@@ -126,14 +125,14 @@ impl State {
                 box_.y = snap(box_.y);
             }
             self.dock_items.push((item, box_));
-            along += d + size * GAP;
+            along += d + size * style.gap;
         }
         let margin = if self.pref.side == 0 { 44. } else { 100. };
         self.search.cols =
             (((self.screen.w - margin).min(1170.) / 141.).floor() as usize).clamp(4, 8);
         let rows = (((self.screen.h - 231.) / 120.).floor() as usize).clamp(2, 5);
         self.search.capacity = rows * self.search.cols;
-        if self.panel.search() {
+        if self.panel.search() && self.search.page != 0 {
             self.search.page = self
                 .search
                 .page
@@ -270,8 +269,24 @@ impl Ui<'_> {
         let c = self.c;
         let band = r(0., 0., s.screen.w, 35.);
         let hi = s.pref.wall != 0 || s.wins.iter().any(|w| !w.minimized);
-        if hi {
-            c.gradient(band, 0., BLACK.a(0.18), BLACK.a(0.));
+        let st = &s.pref.style;
+        let (surface, rad) = match st.bar {
+            1 => (band.inset(1.5).pad(5., 0.), 16.),
+            2 => (band, 0.),
+            _ => (band, 0.),
+        };
+        if st.bar == 2 {
+            c.rect(band, rgb(0x141621).a(0.88));
+        } else if !self.liquid(Surface::Bar, s.screen, surface, rad, true) {
+            if st.bar == 1 {
+                c.round(surface, rad, rgb(0x1d1e2a).a(0.40));
+                c.rim(surface, rad, WHITE.a(0.31), 0.9);
+            } else if hi {
+                c.gradient(band, 0., BLACK.a(0.18), BLACK.a(0.));
+            }
+        }
+        if st.bar_shade > 0. {
+            c.round(surface, rad, BLACK.a(st.bar_shade * 0.76));
         }
         self.region(band, Act::Block);
         let text = |label: &str, b: Rect, face: Face| {
@@ -425,6 +440,9 @@ impl Ui<'_> {
             (Menu::Window, self.t("Окно", "Window")),
             (Menu::Help, self.t("Справка", "Help")),
         ] {
+            if (m == Menu::App && !st.app_name) || (m != Menu::App && !st.menus) {
+                continue;
+            }
             let face = if m == Menu::App { Bold } else { Medium };
             let w = c.width(label, 14.85, face).ceil()
                 + if s.en() && m == Menu::Window {
@@ -444,6 +462,7 @@ impl Ui<'_> {
     pub(super) fn dock_glass(&self, screen: Rect, b: Rect, rad: f32) {
         let s = self.s;
         let c = self.c;
+        let rad = rad.clamp(1., b.h.min(b.w).max(2.) * 0.5);
         let glass = s.pref.glass;
         let animated = s.wall_meta.is_some_and(|meta| meta.3);
         // A fine shadow follows the outer edge only. Filling the interior with
@@ -457,6 +476,10 @@ impl Ui<'_> {
                 BLACK.a(0.042 * (1. - i as f32 / 10.).powi(2)),
                 d,
             );
+        }
+        if self.liquid(Surface::Dock, screen, b, rad, self.p.dark) {
+            c.round(b, rad, self.p.tint.a(s.pref.style.dock_tint * 0.56));
+            return;
         }
         let density = 1. - glass;
         let frost = if animated { 0. } else { 0.19 + 0.63 * density };
@@ -484,6 +507,7 @@ impl Ui<'_> {
             rad,
             sheet.a(tint + 0.36 * density * density + if animated { 0.09 } else { 0. }),
         );
+        c.round(b, rad, self.p.tint.a(s.pref.style.dock_tint * 0.56));
         c.gradient(b, rad, WHITE.a(0.145), BLACK.a(0.054));
         c.rim(b, rad, BLACK.a(0.24), 0.9 * px);
         c.rim(b.inset(px * 0.85), rad - px * 0.85, WHITE.a(0.42), px);
@@ -492,6 +516,44 @@ impl Ui<'_> {
         c.clip(b.row(-px, rad * 0.56 + px));
         c.rim(b.inset(px * 0.85), rad - px * 0.85, WHITE.a(0.28), px);
         c.unclip();
+    }
+    pub(super) fn dock_indicator(&self, q: Point, unit: f32, vert: bool) {
+        let c = self.c;
+        let f = &self.s.pref;
+        let col = if f.wall == 4 || (self.p.dark && self.s.glass().is_some()) {
+            WHITE
+        } else {
+            BLACK
+        };
+        let thick = (unit * 0.085).clamp(1.25, 5.);
+        match f.style.indicator {
+            1 => {
+                let (w, h) = if vert {
+                    (thick, unit * 0.45)
+                } else {
+                    (unit * 0.45, thick)
+                };
+                let b = r(q.x - w * 0.5, q.y - h * 0.5, w, h);
+                c.round(b.inset(-0.6), thick, WHITE.a(0.6));
+                c.round(b, thick * 0.5, self.p.tint);
+            }
+            2 => {
+                for n in (1..=3).rev() {
+                    c.dot(
+                        q.x,
+                        q.y,
+                        thick * (0.9 + n as f32 * 0.35),
+                        self.p.tint.a(0.16),
+                    );
+                }
+                c.dot(q.x, q.y, thick * 0.9, self.p.tint);
+                c.dot(q.x, q.y, thick * 0.47, WHITE);
+            }
+            _ => {
+                c.dot(q.x, q.y + 0.65, unit * 0.055, WHITE.a(0.35));
+                c.dot(q.x, q.y, unit * 0.051, col);
+            }
+        }
     }
     pub(super) fn dock(&self) {
         let s = self.s;
@@ -502,7 +564,7 @@ impl Ui<'_> {
             return;
         }
         let unit = b.h.min(b.w) / (1.715 + 1. / 42.);
-        let rad = unit * 0.57;
+        let rad = (b.h.min(b.w) * 0.5 * s.pref.style.rounding).max(1.);
         self.dock_glass(s.screen, b, rad);
         self.region(b, Act::Block);
         let mut tip = None;
@@ -511,7 +573,10 @@ impl Ui<'_> {
             .as_ref()
             .filter(|p| p.dragged && matches!(p.hit.act, Act::Dock(_)));
         for (index, &(icon, box_)) in s.dock_items.iter().enumerate() {
-            if index + 2 == s.dock_items.len() {
+            if index > 0
+                && s.pref.style.separator
+                && index + s.pref.style.tail() == s.dock_items.len()
+            {
                 let prev = s.dock_items[index - 1].1;
                 let v = if vert {
                     r(b.x + 9., (prev.bot() + box_.y) / 2., b.w - 18., 1.)
@@ -527,15 +592,15 @@ impl Ui<'_> {
             let hit = if vert {
                 r(
                     b.x.min(box_.x),
-                    box_.y - unit * GAP / 2.,
+                    box_.y - unit * s.pref.style.gap / 2.,
                     b.w.max(box_.w + unit * 0.38),
-                    box_.h + unit * GAP,
+                    box_.h + unit * s.pref.style.gap,
                 )
             } else {
                 r(
-                    box_.x - unit * GAP / 2.,
+                    box_.x - unit * s.pref.style.gap / 2.,
                     b.y.min(box_.y),
-                    box_.w + unit * GAP,
+                    box_.w + unit * s.pref.style.gap,
                     b.bot() - b.y.min(box_.y),
                 )
             };
@@ -546,6 +611,7 @@ impl Ui<'_> {
                 continue;
             }
             self.app_icon(icon, box_);
+            self.icon_gloss(box_, Surface::Dock);
             if s.pressed.as_ref().is_some_and(|p| p.hit.act == act) {
                 c.round(box_, box_.w * 0.23, BLACK.a(0.21));
             }
@@ -555,13 +621,7 @@ impl Ui<'_> {
                     2 => pt(b.end() - unit * 0.145, box_.cy()),
                     _ => pt(box_.cx(), b.bot() - unit * 0.145),
                 };
-                c.dot(q.x, q.y + 0.65, unit * 0.055, WHITE.a(0.35));
-                c.dot(
-                    q.x,
-                    q.y,
-                    unit * 0.051,
-                    if s.pref.wall == 4 { WHITE } else { BLACK },
-                );
+                self.dock_indicator(q, unit, vert);
             }
             if hit.contains(s.pointer)
                 && matches!(s.panel, Panel::Closed | Panel::Launchpad)
@@ -592,7 +652,11 @@ impl Ui<'_> {
             }
             .keep_in(s.screen.inset(6.));
             c.shadow(b, 10., 10., 3., 0.18);
-            c.round(b, 10., self.p.choose(0xf6f6f8, 0x35353a).a(0.94));
+            if !self.liquid(Surface::Dock, s.screen, b, 10., self.p.dark) {
+                c.round(b, 10., self.p.choose(0xf6f6f8, 0x35353a).a(0.94));
+            } else {
+                c.round(b, 10., self.p.base.a(0.55));
+            }
             c.rim(b, 10., WHITE.a(0.26), 0.85);
             c.ctr(title, b.pad(8., 0.), 14., self.p.ink);
         }

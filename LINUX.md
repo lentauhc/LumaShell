@@ -1,23 +1,25 @@
-# Luma Shell 2.3.2 для Linux x86_64
+# Luma Shell 2.4.0 для Linux x86_64
 
-[Linux Mint 22.x (.deb)](https://github.com/lentauhc/LumaShell/releases/download/linux-v2.3.2/luma-shell_2.3.2-1_amd64.deb) · [Arch Linux и CachyOS (.pkg.tar.zst)](https://github.com/lentauhc/LumaShell/releases/download/linux-v2.3.2/luma-shell-2.3.2-1-x86_64.pkg.tar.zst) · [Архив (.tar.gz)](https://github.com/lentauhc/LumaShell/releases/download/linux-v2.3.2/LumaShell-2.3.2-linux-x86_64.tar.gz) · [Контрольные суммы](https://github.com/lentauhc/LumaShell/releases/download/linux-v2.3.2/SHA256SUMS)
+В Launchpad ускорено перелистывание. Кнопка «Выйти из Luma» находится внизу боковой панели настроек. В отдельном сеансе Luma она завершает этот сеанс. Перед выходом сохраните открытые документы.
+
+Для Liquid Glass откройте «Системные настройки» → «Плагины» → «Из файла…» и выберите отдельный файл [LumaGlass.luma](https://github.com/lentauhc/LumaShell/releases/download/linux-v2.4.0/LumaGlass.luma). [Инструкция и настройка](GLASS.md).
 
 Luma — оболочка рабочего стола на Rust с верхней панелью, Dock, Finder, Launchpad и встроенными приложениями. Установка оставляет доступным прежний рабочий стол.
 
 ## Как установить
 
-Скачайте один пакет из списка выше и выполните в папке загрузки только подходящую команду. На Linux Mint можно также открыть файл .deb двойным щелчком.
+Скачайте [пакет для своего дистрибутива](https://github.com/lentauhc/LumaShell/releases/tag/linux-v2.4.0) и выполните в папке загрузки только подходящую команду. На Linux Mint можно также открыть файл .deb двойным щелчком.
 
 **Linux Mint 22.x**
 
 ```sh
-sudo apt install ./luma-shell_2.3.2-1_amd64.deb
+sudo apt install ./luma-shell_2.4.0-1_amd64.deb
 ```
 
 **Arch Linux и CachyOS**
 
 ```sh
-sudo pacman -U ./luma-shell-2.3.2-1-x86_64.pkg.tar.zst
+sudo pacman -U ./luma-shell-2.4.0-1-x86_64.pkg.tar.zst
 ```
 
 Дополнительно можно установить `ffmpeg` для видео и GIF, `inter-font` (в Mint `fonts-inter`) для шрифта интерфейса, `ddcutil` и `brightnessctl` для управления яркостью. Для звука подходят PipeWire с WirePlumber или PulseAudio. В сеансе Luma для клавиш управления плеером нужен `playerctl`, для клавиш регулировки подсветки ноутбука нужен `brightnessctl`. Для сеанса Wayland нужен `sway`, для запуска в нём X11-приложений нужен XWayland.
@@ -33,8 +35,8 @@ sudo pacman -U ./luma-shell-2.3.2-1-x86_64.pkg.tar.zst
 **Переносимый архив**
 
 ```sh
-tar -xzf LumaShell-2.3.2-linux-x86_64.tar.gz
-cd LumaShell-2.3.2-linux-x86_64
+tar -xzf LumaShell-2.4.0-linux-x86_64.tar.gz
+cd LumaShell-2.4.0-linux-x86_64
 ./luma-shell --windowed
 ```
 
@@ -67,12 +69,12 @@ cd LumaShell-2.3.2-linux-x86_64
 - **Обои.** Выберите файл в «Обои» или выполните `luma-shell --wallpaper "/путь/видео.mp4"`. Поддерживаются изображения, GIF и видео, которые понимает установленный FFmpeg. Видео воспроизводится без звука. Настраиваются частота кадров, автопауза и режим размещения.
 - **Яркость.** Подсветка ноутбука управляется через logind или brightnessctl. Для внешнего монитора включите DDC/CI в меню самого монитора и убедитесь, что `ddcutil detect` видит его без sudo. Серый фильтр не используется.
 - **Wayland.** Панелям нужен протокол layer-shell, управлению окнами — foreign-toplevel-management или протокол Plasma. На несовместимом композиторе включается оконный режим. Глобальные клавиши, размещение окон и возможность свернуть чужое окно зависят от композитора. В отдельном сеансе Wayland используется конфигурация Sway из пакета.
-- **Плагины.** Внизу настроек выберите «Плагины», затем «Скачать» и «Применить». Пять пакетов загружаются отдельно с GitHub и проверяются по SHA-256. Tray работает с StatusNotifierItem и D-Bus Menu. Animations отвечает за Launchpad и наведение. Window Motion и звуки кнопок действуют в Luma. Jelly действует на окна Luma в X11. Если композитор KWin поддерживает эффект `wobblywindows`, плагин подключает его для совместимых окон всего рабочего стола. При выходе из Luma или отключении плагина эффект возвращается в прежнее состояние. В Sway тряска сторонних окон недоступна.
+- **Плагины.** Внизу настроек выберите «Плагины», затем «Скачать» и «Применить». Помимо Liquid Glass, пять пакетов загружаются отдельно с GitHub и проверяются по SHA-256. Tray работает с StatusNotifierItem и D-Bus Menu. Animations отвечает за Launchpad и наведение. Window Motion и звуки кнопок действуют в Luma. Jelly действует на окна Luma в X11. Если композитор KWin поддерживает эффект `wobblywindows`, плагин подключает его для совместимых окон всего рабочего стола. При выходе из Luma или отключении плагина эффект возвращается в прежнее состояние. В Sway тряска сторонних окон недоступна.
 - **Обновления.** Luma проверяет стабильные релизы с меткой `linux-v` при запуске и затем каждые шесть часов. Если появилась более новая версия, кнопка слева внизу открывает страницу релиза для установки подходящего пакета. Проверку можно отключить с помощью `LUMA_NO_UPDATE_CHECK=1`.
 
 ## Профиль и удаление
 
-Настройки и локальные данные находятся в `~/.config/luma-shell/shell.json`, профиль просмотра в `~/.config/luma-shell/windowed.json`, плагины в `~/.local/share/luma-shell/plugins/linux-v2.3.2/`. При изменённых XDG-путях используются соответствующие каталоги. Автозапуск в другом окружении можно выключить в настройках оболочки.
+Настройки и локальные данные находятся в `~/.config/luma-shell/shell.json`, профиль просмотра в `~/.config/luma-shell/windowed.json`, плагины в `~/.local/share/luma-shell/plugins/`. При изменённых XDG-путях используются соответствующие каталоги. Автозапуск в другом окружении можно выключить в настройках оболочки.
 
 Сначала войдите в обычный рабочий стол и завершите Luma. Для удаления используйте `sudo apt remove luma-shell` в Mint или `sudo pacman -R luma-shell` в Arch и CachyOS. Профиль остаётся у пользователя.
 

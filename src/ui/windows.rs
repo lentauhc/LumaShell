@@ -6,7 +6,10 @@ impl Ui<'_> {
         let b = w.b;
         let app = w.app;
         let focused = s.active() == Some(app);
-        let rad = if s.shell {
+        // The OS clips and shadows native windows. Render those edges when
+        // composing the whole desktop into a single preview image.
+        let native = s.shell && !s.demo;
+        let rad = if native {
             2.
         } else if w.previous.is_some() {
             16.
@@ -27,7 +30,7 @@ impl Ui<'_> {
             c.transform(0.74 + 0.26 * progress, b.mid(), pivot);
             c.mask(b.inset(-40.), 0., progress.max(0.08));
         }
-        if !s.shell {
+        if !native {
             c.shadow(
                 b,
                 rad,
@@ -44,7 +47,33 @@ impl Ui<'_> {
             app,
             Finder | Settings | Notes | Calendar | Reminders | Contacts
         );
-        if split {
+        let liquid = self.liquid(
+            Surface::Window,
+            self.client_backdrop(),
+            b,
+            rad,
+            self.p.dark || app == Calculator,
+        );
+        if liquid {
+            if split {
+                let sw = sidebar(app, b);
+                let main = b.sub(sw, 0., b.w - sw, b.h);
+                c.rect(
+                    main,
+                    if self.p.dark {
+                        rgb(0x0b0f18).a(0.32)
+                    } else {
+                        WHITE.a(0.39)
+                    },
+                );
+                c.rect(
+                    r(main.x, b.y, 1., b.h),
+                    WHITE.a(if self.p.dark { 0.16 } else { 0.68 }),
+                );
+            } else if app == Calculator {
+                c.rect(b, BLACK.a(0.36));
+            }
+        } else if split {
             let sw = sidebar(app, b);
             let k = 1. - s.pref.glass * 0.31;
             self.art.glass(
@@ -80,6 +109,9 @@ impl Ui<'_> {
             Photos | Videos | Music => self.media(b, app),
             _ => self.client(b, app),
         });
+        if let Some(pack) = self.material(Surface::Window) {
+            self.liquid_rim(pack, b, rad, pack.optics(&s.pref.style).shine);
+        }
         self.traffic(b, app, focused);
         c.unmask();
         c.rim(

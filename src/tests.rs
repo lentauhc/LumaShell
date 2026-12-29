@@ -12,6 +12,232 @@ use std::{
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
 #[test]
+fn launch_grid_cache_tracks_search_pins_and_same_size_catalog_replacements() {
+    let mut s = fixture();
+    s.shell = true;
+    s.show_panel(Panel::Launchpad, Rect::default());
+    s.pref.sync_pins = false;
+    let link = |name: &str| Link {
+        name: name.into(),
+        search: name.to_lowercase(),
+        key: name.into(),
+        target: String::new(),
+        executable: String::new(),
+        pin_rank: None,
+        id: None,
+    };
+    s.set_catalog(vec![link("Nebula Viewer"), link("Mock Suite")]);
+    s.search.category = 2;
+    assert_eq!(s.apps(), vec![Icon::Link(0), Icon::Link(1)]);
+    s.search.text = "mock".into();
+    assert_eq!(s.apps(), vec![Icon::Link(1)]);
+    s.set_catalog(vec![link("Mock Suite"), link("Nebula Viewer")]);
+    assert_eq!(s.apps(), vec![Icon::Link(0)]);
+    s.search.category = 3;
+    assert!(s.apps().is_empty());
+    s.dispatch(Act::Pin(Icon::Link(0)), Rect::default());
+    assert_eq!(s.apps(), vec![Icon::Link(0)]);
+}
+#[test]
+fn launcher_background_finishes_even_without_animation_pack() {
+    let mut s = fixture();
+    s.demo = false;
+    s.pref.motion = true;
+    s.show_panel(Panel::Launchpad, Rect::default());
+    assert!(s.animate_grid());
+    s.panel_since = Instant::now() - Duration::from_secs(1);
+    assert!(!s.animate_grid());
+    s.pref.motion = false;
+    s.show_panel(Panel::Launchpad, Rect::default());
+    assert!(!s.animate_grid());
+}
+
+#[cfg(windows)]
+mod shell_sync {
+    use super::*;
+    use crate::platform::pins::{Answer, Request};
+    fn taskbar() -> State {
+        let mut s = fixture();
+        s.shell = true;
+        s.pref.sync_pins = true;
+        s.pref.dock = vec![Pin::Local(Finder), Pin::Local(Apps), Pin::Local(Settings)];
+        s.programs = ["One", "Two", "Three"]
+            .into_iter()
+            .map(|n| Link {
+                pin_rank: None,
+                executable: String::new(),
+                id: None,
+                name: n.into(),
+                key: n.into(),
+                target: format!("shell:AppsFolder\\{n}"),
+                search: n.into(),
+            })
+            .collect();
+        s
+    }
+    #[test]
+    fn taskbar_import_never_exports_and_dragged_order_survives_changes() {
+        let mut s = taskbar();
+        s.programs[0].pin_rank = Some(0);
+        s.programs[1].pin_rank = Some(1);
+        s.import_pins(false);
+        assert_eq!(s.pref.dock[2], Pin::Windows("One".into()));
+        s.programs[0].pin_rank = Some(1);
+        s.programs[1].pin_rank = Some(0);
+        s.import_pins(false);
+        assert_eq!(s.pref.dock[2], Pin::Windows("Two".into()));
+        s.pref.dock.swap(2, 3);
+        s.pref.dock.push(Pin::Local(Calendar));
+        s.programs[2].pin_rank = Some(2);
+        s.import_pins(false);
+        assert_eq!(
+            &s.pref.dock[2..5],
+            &[
+                Pin::Windows("One".into()),
+                Pin::Windows("Two".into()),
+                Pin::Windows("Three".into())
+            ]
+        );
+        s.programs[0].pin_rank = None;
+        s.import_pins(false);
+        assert!(!s.pinned(Icon::Link(0)));
+        assert!(s.pinned(Icon::Local(Calendar)) && s.pref.sync_pins);
+        assert!(
+            !s.effects
+                .iter()
+                .any(|e| matches!(e, Effect::Job(Job::Pins(_))))
+        );
+    }
+    #[test]
+    fn explicit_pin_and_unpin_enqueue_only_the_selected_application() {
+        let mut s = taskbar();
+        for pin in [true, false] {
+            s.effects.clear();
+            s.dispatch(Act::Pin(Icon::Link(1)), Rect::default());
+            assert!(s.pref.sync_pins);
+            assert_eq!(s.pinned(Icon::Link(1)), pin);
+            assert!(
+                matches!(s.effects.as_slice(),[Effect::Job(Job::Pins(Request::Taskbar{target,pin:p}))] if *p==pin && target==r"shell:AppsFolder\Two")
+            );
+            s.programs[1].pin_rank = pin.then_some(0);
+            s.import_pins(false);
+            assert_eq!(
+                s.pref
+                    .dock
+                    .iter()
+                    .filter(|k| **k == Pin::Windows("Two".into()))
+                    .count(),
+                pin as usize
+            );
+        }
+        s.effects.clear();
+        s.dispatch(Act::Pin(Icon::Local(Clock)), Rect::default());
+        s.toggle(Toggle::SyncPins);
+        s.dispatch(Act::Pin(Icon::Link(0)), Rect::default());
+        assert!(!s.pref.sync_pins && s.pinned(Icon::Link(0)));
+        assert!(
+            !s.effects
+                .iter()
+                .any(|e| matches!(e, Effect::Job(Job::Pins(_))))
+        );
+        s.programs[2].pin_rank = Some(0);
+        s.toggle(Toggle::SyncPins);
+        assert!(s.pinned(Icon::Link(2)) && s.pinned(Icon::Link(0)) && s.pinned(Icon::Local(Clock)));
+    }
+    #[test]
+    fn quick_access_context_targets_the_right_folder_even_after_reordering() {
+        let mut s = taskbar();
+        s.open_win(Finder);
+        let folder = PathBuf::from(r"D:\Pinned");
+        let another = PathBuf::from(r"D:\Other");
+        s.pref.pinned_dirs.clear();
+        s.update_folders(vec![folder.clone(), another.clone()]);
+        let b = r(25., 100., 120., 25.);
+        s.hits = vec![Hit {
+            rect: b,
+            act: Act::File(FilesCmd::Sidebar(s.folders.len())),
+            owner: Some(Finder),
+        }];
+        s.context(b.mid());
+        assert_eq!(s.panel, Panel::Menu(Menu::FolderLink));
+        let pin = Act::File(FilesCmd::Pin);
+        assert!(
+            s.menu_items(Menu::FolderLink)
+                .iter()
+                .any(|entry| entry.2 == pin)
+        );
+        s.update_folders(vec![another.clone(), folder.clone()]);
+        s.effects.clear();
+        s.dispatch(pin, b);
+        assert!(
+            matches!(s.effects.as_slice(),[Effect::Job(Job::Pins(Request::Folder{path,pin:false}))] if path==&folder)
+        );
+        s.finder.entries = vec![File::new(r"D:\Selected".into(), true, 0, 0)];
+        s.hits[0].act = Act::File(FilesCmd::Item(0));
+        s.context(b.mid());
+        assert_eq!(s.panel, Panel::Menu(Menu::FileItem));
+        assert!(
+            s.menu_items(Menu::FileItem)
+                .iter()
+                .any(|entry| entry.2 == pin)
+        );
+        s.effects.clear();
+        s.dispatch(pin, b);
+        assert!(
+            matches!(s.effects.as_slice(),[Effect::Job(Job::Pins(Request::Folder{path,pin:true}))] if path==&PathBuf::from(r"D:\Selected"))
+        );
+    }
+    #[test]
+    fn favorites_are_deduplicated_and_do_not_replace_local_pins() {
+        let mut s = taskbar();
+        let root = PathBuf::from(r"C:\Root");
+        let local = PathBuf::from(r"C:\Документы\Папка");
+        let favorite = PathBuf::from(r"D:\Work\Files");
+        s.folders = vec![root.clone()];
+        s.pref.pinned_dirs = vec![local.clone()];
+        s.pins_reply(Answer::Folders(Some(vec![
+            root,
+            local.clone(),
+            favorite.clone(),
+            PathBuf::from(r"d:\work\files"),
+        ])));
+        assert_eq!(s.folder_count(), 3);
+        assert_eq!(s.folder_at(2), Some(&favorite));
+        s.pins_reply(Answer::Folders(None));
+        assert_eq!(s.folder_count(), 3);
+        s.toggle(Toggle::QuickAccess);
+        assert_eq!(s.folder_count(), 2);
+        assert_eq!(s.folder_at(2), None);
+        s.toggle(Toggle::QuickAccess);
+        assert_eq!(s.folder_count(), 3);
+        s.effects.clear();
+        s.finder.path = favorite.clone();
+        s.file_cmd(FilesCmd::Pin, None);
+        assert!(
+            matches!(s.effects.as_slice(),[Effect::Job(Job::Pins(Request::Folder{path,pin:false}))] if path==&favorite)
+        );
+        s.pins_reply(Answer::Folder {
+            path: favorite.clone(),
+            pin: false,
+            ok: true,
+        });
+        assert_eq!(s.folder_count(), 2);
+        s.effects.clear();
+        s.file_cmd(FilesCmd::Pin, None);
+        assert!(
+            matches!(s.effects.as_slice(),[Effect::Job(Job::Pins(Request::Folder{path,pin:true}))] if path==&favorite)
+        );
+        s.pins_reply(Answer::Folder {
+            path: favorite.clone(),
+            pin: true,
+            ok: false,
+        });
+        assert_eq!(s.folder_count(), 2);
+        assert_eq!(s.pref.pinned_dirs, vec![local]);
+    }
+}
+
+#[test]
 fn leap_year_and_month_navigation() {
     let leap = Day {
         y: 2024,
@@ -849,6 +1075,14 @@ fn every_slider_commits_only_on_release_and_escape_discards_preview() {
         Slide::Scale,
         Slide::Size,
         Slide::Glass,
+        Slide::Shine,
+        Slide::Refraction,
+        Slide::DockGap,
+        Slide::DockMargin,
+        Slide::Rounding,
+        Slide::DockTint,
+        Slide::BarShade,
+        Slide::IconScale,
         Slide::Zoom,
         Slide::Brightness(None),
         Slide::Volume,
@@ -894,6 +1128,14 @@ fn every_slider_commits_only_on_release_and_escape_discards_preview() {
             }
             Slide::Size => assert_eq!(s.pref.dock_size, 78.),
             Slide::Glass => assert_eq!(s.pref.glass, 1.),
+            Slide::Shine => assert_eq!(s.pref.style.shine, 1.),
+            Slide::Refraction => assert_eq!(s.pref.style.refraction, 1.),
+            Slide::DockGap => assert_eq!(s.pref.style.gap, 0.70),
+            Slide::DockMargin => assert_eq!(s.pref.style.margin, 28.),
+            Slide::Rounding => assert_eq!(s.pref.style.rounding, 1.),
+            Slide::DockTint => assert_eq!(s.pref.style.dock_tint, 1.),
+            Slide::BarShade => assert_eq!(s.pref.style.bar_shade, 1.),
+            Slide::IconScale => assert_eq!(s.pref.style.icon_scale, 1.15),
             Slide::Zoom => assert_eq!(s.pref.zoom, 2.1),
             Slide::Brightness(_) => {
                 assert!(s.brightness.average().is_none() && s.effects.is_empty())
@@ -922,4 +1164,135 @@ fn layer_copy_obeys_displayed_region_and_stride() {
     assert!(buffer[128 * 4 * 18..].iter().all(|b| *b == 13));
     assert!(c.copy_region(&mut buffer, 60, 30, 46).is_err());
     assert!(c.copy_region(&mut buffer[..10], 46, 18, 128).is_err());
+}
+
+#[test]
+fn glass_is_optional_reversible_and_independent() {
+    let mut s = fixture();
+    let legacy: Prefs =
+        serde_json::from_str(r#"{"glass":0.52,"plugins":[true,true,false,false,true]}"#).unwrap();
+    assert!(!legacy.style.enabled);
+    assert_eq!(legacy.plugins, [true, true, false, false, true]);
+    assert_eq!(legacy.glass, 0.52);
+    s.pref.style.enabled = true;
+    assert!(s.glass().is_none());
+    s.pref.style.enabled = false;
+    s.material = Some(crate::glass::Pack::fixture());
+    s.dispatch(Act::GlassPlugin, Rect::default());
+    assert!(s.glass().is_some());
+    s.dispatch(Act::Finish(2), Rect::default());
+    s.toggle(Toggle::GlassWidgets);
+    s.toggle(Toggle::GlassIcons);
+    s.dispatch(Act::DockAlign(2), Rect::default());
+    s.dispatch(Act::Indicator(1), Rect::default());
+    s.dispatch(Act::BarLook(1), Rect::default());
+    s.commit_slider(Slide::Shine, 0.3);
+    let encoded = serde_json::to_vec(&s.pref).unwrap();
+    let decoded: Prefs = serde_json::from_slice(&encoded).unwrap();
+    assert_eq!(s.pref.style, decoded.style);
+    assert_eq!(decoded.style.finish, 2);
+    assert!(!decoded.style.glass_widgets && !decoded.style.glass_icons);
+    s.dispatch(Act::GlassPlugin, Rect::default());
+    assert!(s.glass().is_none());
+    assert_eq!(s.pref.style.shine, 0.3);
+    let pins = s.pref.dock.clone();
+    s.dispatch(Act::ResetStyle, Rect::default());
+    assert_eq!(s.pref.style, Style::default());
+    assert_eq!(s.pref.dock, pins);
+}
+#[test]
+fn dock_custom_layout_and_fixed_icon_combinations() {
+    let mut s = fixture();
+    for dims in [(800, 600), (1600, 900), (1080, 1920), (3840, 2160)] {
+        for side in 0..=2 {
+            s.pref.side = side;
+            s.resize(dims.0, dims.1);
+            for align in 0..=2 {
+                s.pref.style.align = align;
+                for k in 0..8 {
+                    s.pref.style.downloads = k & 1 != 0;
+                    s.pref.style.trash = k & 2 != 0;
+                    s.pref.style.separator = k & 4 != 0;
+                    for extreme in [false, true] {
+                        s.pref.style.margin = if extreme { 28. } else { 0. };
+                        s.pref.style.gap = if extreme { 0.70 } else { 0.06 };
+                        s.pref.dock_size = if extreme { 78. } else { 28. };
+                        s.pref.zoom = 2.1;
+                        s.dock_visible = 1.;
+                        s.dock_amount = 1.;
+                        s.tick = Instant::now();
+                        s.arrange_dock();
+                        let b = s.dock_area;
+                        assert!(
+                            b.x >= -0.01
+                                && b.y >= 34.
+                                && b.end() <= s.screen.w + 0.01
+                                && b.bot() <= s.screen.h + 0.01,
+                            "{b:?}"
+                        );
+                        let present = |a| s.dock_items.iter().any(|(i, _)| *i == Icon::Local(a));
+                        assert_eq!(present(Downloads), s.pref.style.downloads);
+                        assert_eq!(present(Trash), s.pref.style.trash);
+                        for entry in &s.dock_items {
+                            assert!(s.screen.contains(entry.1.mid()));
+                        }
+                        for pair in s.dock_items.windows(2) {
+                            let (p, q) = (pair[0].1, pair[1].1);
+                            assert!(if side == 0 {
+                                p.end() <= q.x + 0.01
+                            } else {
+                                p.bot() <= q.y + 0.01
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+#[test]
+fn glass_surfaces_render_and_use_correct_hit_targets() {
+    #[cfg(windows)]
+    let _apt = platform::Apartment::new().unwrap();
+    let c = Canvas::new(None, 1080, 740).unwrap();
+    let art = Art::new(&c, 0, "").unwrap();
+    let mut s = fixture();
+    s.resize(1080, 740);
+    s.material = Some(crate::glass::Pack::fixture());
+    s.open_win(Settings);
+    s.page(Page::Plugins);
+    let paint = |s: &mut State| {
+        s.advance();
+        c.begin(s.scale);
+        ui::draw(s, &c, &art);
+        c.end().unwrap();
+        let mut out = vec![0u8; 1080 * 740 * 4];
+        c.copy_region(&mut out, 1080, 740, 1080).unwrap();
+        out
+    };
+    let old = paint(&mut s);
+    assert!(s.hits.iter().any(|h| h.act == Act::GlassPlugin));
+    s.dispatch(Act::GlassPlugin, Rect::default());
+    let clear = paint(&mut s);
+    assert!(old != clear);
+    assert!(s.hits.iter().any(|h| h.act == Act::Slide(Slide::Shine)));
+    s.pref.style.finish = 2;
+    let prism = paint(&mut s);
+    assert!(prism != clear);
+    s.pref.style.finish = 1;
+    s.pref.theme = 1;
+    s.pref.style.contrast = true;
+    s.pref.style.bar = 1;
+    s.pref.style.align = 0;
+    s.pref.style.indicator = 1;
+    s.pref.style.rounding = 0.;
+    for page in [Page::Appearance, Page::Dock, Page::MenuBar, Page::Plugins] {
+        s.page(page);
+        let _ = paint(&mut s);
+        assert!(!s.hits.is_empty());
+    }
+    assert!(art.lens.get().is_some());
+    s.pref.style = Style::default();
+    s.pref.theme = 0;
+    assert!(paint(&mut s) == old);
 }

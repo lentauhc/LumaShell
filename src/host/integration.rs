@@ -345,7 +345,7 @@ impl Edges {
             if if strip.top {
                 p.y > 42.
             } else {
-                edge > s.dock_area.w.min(s.dock_area.h) + 40. || !near
+                edge > s.dock_area.w.min(s.dock_area.h) + 35. + s.pref.style.margin || !near
             } {
                 self.hide();
                 s.pointer = pt(-900., -900.);
