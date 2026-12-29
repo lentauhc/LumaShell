@@ -339,6 +339,9 @@ impl Ui<'_> {
         self.c.sym(sym, b, b.w * 0.66, WHITE);
     }
     fn app_icon(&self, icon: Icon, b: Rect) {
+        self.draw_icon(icon, b, None);
+    }
+    fn draw_icon(&self, icon: Icon, b: Rect, gloss: Option<Surface>) {
         let c = self.c;
         let d = b.w;
         let s = self.s;
@@ -453,9 +456,21 @@ impl Ui<'_> {
                     Icon::Task(h) => s.tasks.iter().find(|t| t.hwnd == h).map(|t| &t.file),
                     _ => None,
                 };
+                let texture = key.and_then(|k| self.art.texture(c, k));
+                if let Some(img) = &texture {
+                    let size = bitmap_size(&img.bitmap);
+                    // Do not paint a rectangular shadow, rim or gloss across
+                    // transparent corners or cut-outs in the supplied image.
+                    if img.transparent || size.width != size.height {
+                        c.fit(&img.bitmap, b);
+                        return;
+                    }
+                }
                 c.shadow(b, rad, d * 0.052, d * 0.028, 0.18);
-                if let Some(img) = key.and_then(|k| self.art.texture(c, k)) {
-                    c.fit(&img, b);
+                if let Some(img) = texture {
+                    c.mask(b, rad, 1.);
+                    c.fit(&img.bitmap, b);
+                    c.unmask();
                 } else {
                     let title = s.title(icon);
                     let hue = key
@@ -476,6 +491,11 @@ impl Ui<'_> {
                 c.rim(b.inset(0.45), rad, WHITE.a(0.19), 0.8);
             }
             _ => (),
+        }
+        if let Some(surface) = gloss
+            && !matches!(icon, Icon::Local(Downloads | Trash))
+        {
+            self.icon_gloss(b, surface);
         }
     }
     fn folder_icon(&self, b: Rect, download: bool) {

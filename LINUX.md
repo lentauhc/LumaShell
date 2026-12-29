@@ -1,27 +1,29 @@
-# Luma Shell 2.4.1 для Linux x86_64
+# Luma Shell 2.4.2 для Linux x86_64
 
-В 2.4.1 Liquid Glass показывает окна позади Finder, настроек и панелей. Включите «Окна Luma» в настройках плагина и поднимите прозрачность. Нужен композитор с поддержкой прозрачности. Без него остаётся фон из обоев. Повторно устанавливать плагин из 2.4.0 не требуется.
+В 2.4.2 откройте «Рабочий стол и Dock» → «Прозрачность», чтобы отдельно настроить фон и обводку Dock. Значки приложений сохраняют прозрачные участки. Снижено потребление памяти при смене обоев, воспроизведении видео и просмотре изображений в Finder.
+
+Liquid Glass показывает окна позади Finder, настроек и панелей. Включите «Окна Luma» в настройках плагина и поднимите прозрачность. Нужен композитор с поддержкой прозрачности. Без него остаётся фон из обоев. Повторно устанавливать плагин из 2.4.0 не требуется.
 
 В Launchpad ускорено перелистывание. Кнопка «Выйти из Luma» находится внизу боковой панели настроек. В отдельном сеансе Luma она завершает этот сеанс. Перед выходом сохраните открытые документы.
 
-Для Liquid Glass откройте «Системные настройки» → «Плагины» → «Из файла…» и выберите отдельный файл [LumaGlass.luma](https://github.com/lentauhc/LumaShell/releases/download/linux-v2.4.1/LumaGlass.luma). [Инструкция и настройка](GLASS.md).
+Для Liquid Glass откройте «Системные настройки» → «Плагины» → «Из файла…» и выберите отдельный файл [LumaGlass.luma](https://github.com/lentauhc/LumaShell/releases/download/linux-v2.4.2/LumaGlass.luma). [Инструкция и настройка](GLASS.md).
 
 Luma — оболочка рабочего стола на Rust с верхней панелью, Dock, Finder, Launchpad и встроенными приложениями. Установка оставляет доступным прежний рабочий стол.
 
 ## Как установить
 
-Скачайте [пакет для своего дистрибутива](https://github.com/lentauhc/LumaShell/releases/tag/linux-v2.4.1) и выполните в папке загрузки только подходящую команду. На Linux Mint можно также открыть файл .deb двойным щелчком.
+Скачайте [пакет для своего дистрибутива](https://github.com/lentauhc/LumaShell/releases/tag/linux-v2.4.2) и выполните в папке загрузки только подходящую команду. На Linux Mint можно также открыть файл .deb двойным щелчком.
 
 **Linux Mint 22.x**
 
 ```sh
-sudo apt install ./luma-shell_2.4.1-1_amd64.deb
+sudo apt install ./luma-shell_2.4.2-1_amd64.deb
 ```
 
 **Arch Linux и CachyOS**
 
 ```sh
-sudo pacman -U ./luma-shell-2.4.1-1-x86_64.pkg.tar.zst
+sudo pacman -U ./luma-shell-2.4.2-1-x86_64.pkg.tar.zst
 ```
 
 Дополнительно можно установить `ffmpeg` для видео и GIF, `inter-font` (в Mint `fonts-inter`) для шрифта интерфейса, `ddcutil` и `brightnessctl` для управления яркостью. Для звука подходят PipeWire с WirePlumber или PulseAudio. В сеансе Luma для клавиш управления плеером нужен `playerctl`, для клавиш регулировки подсветки ноутбука нужен `brightnessctl`. Для сеанса Wayland нужен `sway`, для запуска в нём X11-приложений нужен XWayland.
@@ -37,8 +39,8 @@ sudo pacman -U ./luma-shell-2.4.1-1-x86_64.pkg.tar.zst
 **Переносимый архив**
 
 ```sh
-tar -xzf LumaShell-2.4.1-linux-x86_64.tar.gz
-cd LumaShell-2.4.1-linux-x86_64
+tar -xzf LumaShell-2.4.2-linux-x86_64.tar.gz
+cd LumaShell-2.4.2-linux-x86_64
 ./luma-shell --windowed
 ```
 

@@ -332,17 +332,19 @@ impl Canvas {
         self.ctx.scale(s, s);
     }
     pub fn upload(&self, w: u32, h: u32, bgra: &[u8]) -> Result<Bitmap> {
+        self.owned_bitmap(crate::assets::Pixels {
+            w,
+            h,
+            bgra: bgra.to_vec(),
+        })
+    }
+    pub fn owned_bitmap(&self, pixels: crate::assets::Pixels) -> Result<Bitmap> {
+        let crate::assets::Pixels { w, h, bgra } = pixels;
         if w == 0 || h == 0 || w > 32767 || h > 32767 || bgra.len() != w as usize * h as usize * 4 {
             return Err(io::Error::other("invalid pixel data"));
         }
-        ImageSurface::create_for_data(
-            bgra.to_vec(),
-            Format::ARgb32,
-            w as i32,
-            h as i32,
-            w as i32 * 4,
-        )
-        .map_err(io::Error::other)
+        ImageSurface::create_for_data(bgra, Format::ARgb32, w as i32, h as i32, w as i32 * 4)
+            .map_err(io::Error::other)
     }
     pub fn bitmap(&self, img: &Bitmap, b: Rect, src: Option<Rect>, opacity: f32) {
         let s = src.unwrap_or_else(|| r(0., 0., img.width() as f32, img.height() as f32));

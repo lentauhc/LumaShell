@@ -210,6 +210,9 @@ pub struct Style {
     pub margin: f32,
     pub rounding: f32,
     pub dock_tint: f32,
+    /// None keeps the original glass material and follows Appearance.
+    pub dock_transparency: Option<f32>,
+    pub dock_border_transparency: f32,
     pub align: u8,
     pub indicator: u8,
     pub separator: bool,
@@ -242,6 +245,8 @@ impl Default for Style {
             margin: 5.,
             rounding: 0.57 / (1.715 + 1. / 42.) * 2.,
             dock_tint: 0.,
+            dock_transparency: None,
+            dock_border_transparency: 0.,
             align: 1,
             indicator: 0,
             separator: true,
@@ -265,10 +270,12 @@ impl Style {
             &mut self.refraction,
             &mut self.rounding,
             &mut self.dock_tint,
+            &mut self.dock_border_transparency,
             &mut self.bar_shade,
         ] {
             *field = field.clamp(0., 1.);
         }
+        self.dock_transparency = self.dock_transparency.map(|v| v.clamp(0., 1.));
         self.gap = self.gap.clamp(0.06, 0.7);
         self.margin = self.margin.round().clamp(0., 28.);
         self.icon_scale = self.icon_scale.clamp(0.65, 1.15);

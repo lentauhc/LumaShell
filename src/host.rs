@@ -544,25 +544,9 @@ impl Host {
                     self.render = true;
                 }
                 Reply::Icon(key, px) => {
-                    if let Some(px) = px {
-                        if self
-                            .art
-                            .extra_src
-                            .borrow()
-                            .len()
-                            .max(self.art.extra.get_mut().len())
-                            > s.programs.len() + s.desktop.entries.len() + 450
-                        {
-                            self.art
-                                .extra
-                                .get_mut()
-                                .retain(|key, _| !key.starts_with("file:"));
-                            self.art
-                                .extra_src
-                                .borrow_mut()
-                                .retain(|key, _| !key.starts_with("file:"));
-                            s.requests.retain(|key| !key.starts_with("file:"));
-                        }
+                    if let Some(px) = px
+                        && s.requests.contains(&key)
+                    {
                         if s.shell {
                             self.pending_files |= key.starts_with("file:");
                             self.pending_icons |= !key.starts_with("file:");
@@ -579,7 +563,7 @@ impl Host {
                                 .dock
                                 .iter()
                                 .any(|pin| matches!(pin,Pin::Windows(k) if k==&key));
-                        if let Ok(im) = px.upload(&self.canvas) {
+                        if let Ok(im) = px.texture(&self.canvas) {
                             if !key.starts_with("file:") {
                                 self.art.extra_src.borrow_mut().insert(key.clone(), px);
                             }
@@ -761,6 +745,12 @@ impl Host {
         }
     }
     fn tick(&mut self) {
+        if !self.state.shell && self.state.trim_thumbnails(std::iter::empty()) {
+            self.art
+                .extra
+                .get_mut()
+                .retain(|k, _| self.state.requests.contains(k));
+        }
         if self
             .state
             .dirty

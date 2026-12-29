@@ -267,6 +267,7 @@ struct Session {
     last_devices: Instant,
     last_tasks: Instant,
     last_frame: Instant,
+    trim_after: Option<Instant>,
     frame_timer: Option<HANDLE>,
     redraws: usize,
     last_notice: bool,
@@ -352,6 +353,7 @@ impl Session {
             last_tasks: early,
             graphics: Default::default(),
             last_frame: early,
+            trim_after: None,
             // One-shot timer. Do not change timer resolution for the entire desktop.
             frame_timer: unsafe {
                 CreateWaitableTimerExW(
@@ -415,6 +417,7 @@ impl Session {
         }
     }
     fn build_desktops(&mut self) -> TestResult {
+        self.host.art.reset_displays();
         self.motion.take();
         self.jelly.reset();
         self.host.state.brightness.reset();
@@ -924,6 +927,7 @@ impl Session {
                 .effects
                 .iter()
                 .any(|e| matches!(e, Effect::Launch(_) | Effect::Focus(_)));
+        let count = self.views.len();
         self.views.retain(|v| match v.role {
             Client(a) => s.win(a).is_some(),
             Overlay => opened && v.display == target,
@@ -931,6 +935,9 @@ impl Session {
             Update => offer && v.display == 0,
             _ => true,
         });
+        if self.views.len() < count {
+            self.trim_after = Some(Instant::now() + Duration::from_secs(2));
+        }
         if previous && !opened {
             self.host.previews = Previews::default();
             if restore_focus && !TESTING.get() && !self.back_to.is_invalid() {
@@ -1462,8 +1469,39 @@ impl Session {
         }
         self.sync()?;
         self.render()?;
+        self.host.art.release_staging();
+        self.reclaim_resources();
         self.effects()?;
         Ok(())
+    }
+    fn reclaim_resources(&mut self) {
+        let s = &mut self.host.state;
+        if s.trim_thumbnails(self.views.iter().flat_map(View::hits)) {
+            self.host
+                .art
+                .extra_src
+                .borrow_mut()
+                .retain(|k, _| s.requests.contains(k));
+            for view in &mut self.views {
+                view.art
+                    .extra
+                    .get_mut()
+                    .retain(|k, _| s.requests.contains(k));
+            }
+        }
+        // Let rapid reopenings reuse the graphics cache. Only trim unused
+        // resources once after closing a view and finishing its transition.
+        if self.trim_after.is_some_and(|t| Instant::now() >= t)
+            && self.motion.is_none()
+            && self.drag.is_none()
+            && !self.views.iter().any(|v| v.moving && v.visible)
+        {
+            self.trim_after = None;
+            if let Some(desktop) = self.views.iter().find(|v| v.role == Desktop) {
+                desktop.canvas.trim_device();
+            }
+            self.graphics.trim();
+        }
     }
     fn wait(&self) {
         let s = &self.host.state;

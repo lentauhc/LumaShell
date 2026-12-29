@@ -4,7 +4,13 @@ mod composition;
 use crate::geom::*;
 use composition::Composition;
 pub use composition::LauncherDevice;
-use std::{cell::RefCell, collections::HashMap, mem::ManuallyDrop, path::Path};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    mem::ManuallyDrop,
+    path::Path,
+    rc::{Rc, Weak},
+};
 use windows::{
     Win32::{
         Foundation::HWND,
@@ -47,7 +53,7 @@ pub struct TextRun {
 struct CacheKey(String, u32, u32, Face, bool);
 pub struct Canvas {
     pub live_backdrop: bool,
-    fac: ID2D1Factory,
+    fac: Rc<ID2D1Factory>,
     dw: IDWriteFactory,
     target: ID2D1RenderTarget,
     brush: ID2D1SolidColorBrush,
@@ -80,6 +86,33 @@ fn format(alpha: D2D1_ALPHA_MODE) -> D2D1_PIXEL_FORMAT {
     }
 }
 impl Canvas {
+    // A factory per window also creates separate device caches. Share it on
+    // the UI thread, without keeping COM alive past the last canvas.
+    fn factory() -> Result<Rc<ID2D1Factory>> {
+        thread_local! {
+            static FACTORY: RefCell<Weak<ID2D1Factory>> = const { RefCell::new(Weak::new()) };
+        }
+        FACTORY.with_borrow_mut(|slot| {
+            if let Some(factory) = slot.upgrade() {
+                return Ok(factory);
+            }
+            let factory =
+                Rc::new(unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)? });
+            *slot = Rc::downgrade(&factory);
+            Ok(factory)
+        })
+    }
+    pub fn share_bitmap(&self, bitmap: &Bitmap) -> Result<Bitmap> {
+        let mut out = None;
+        unsafe {
+            self.target
+                .CreateSharedBitmap(&ID2D1Bitmap::IID, bitmap.as_raw(), None, &mut out)?;
+        }
+        out.ok_or_else(|| windows::Win32::Foundation::E_FAIL.into())
+    }
+    pub fn is_hwnd(&self) -> bool {
+        self.hardware.is_some()
+    }
     pub fn new(hwnd: Option<HWND>, width: u32, height: u32) -> Result<Self> {
         Self::create(
             hwnd,
@@ -119,13 +152,23 @@ impl Canvas {
         width: u32,
         height: u32,
     ) -> Result<Self> {
-        let fac: ID2D1Factory =
-            unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)? };
+        let fac = Self::factory()?;
         let (composition, target) = Composition::new(cache, &fac, hwnd, width, height)?;
         Self::with_target(fac, target, None, None, Some(composition))
     }
     pub fn share_device(&self, cache: &mut LauncherDevice) {
         let _ = cache.reuse(&self.target);
+    }
+    pub fn trim_device(&self) {
+        unsafe {
+            if let Ok(device) = self
+                .target
+                .cast::<ID2D1DeviceContext>()
+                .and_then(|ctx| ctx.GetDevice())
+            {
+                device.ClearResources(1000);
+            }
+        }
     }
     pub fn composed(&self) -> bool {
         self.composition.is_some()
@@ -138,7 +181,7 @@ impl Canvas {
         alpha: D2D1_ALPHA_MODE,
     ) -> Result<Self> {
         unsafe {
-            let fac: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
+            let fac = Self::factory()?;
             let mut hardware = None;
             let mut buffer = None;
             let target: ID2D1RenderTarget = if let Some(hwnd) = hwnd {
@@ -183,7 +226,7 @@ impl Canvas {
         }
     }
     fn with_target(
-        fac: ID2D1Factory,
+        fac: Rc<ID2D1Factory>,
         target: ID2D1RenderTarget,
         hardware: Option<ID2D1HwndRenderTarget>,
         buffer: Option<IWICBitmap>,

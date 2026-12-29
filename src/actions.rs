@@ -7,6 +7,9 @@ use std::{
 };
 impl State {
     pub fn show_panel(&mut self, panel: Panel, anchor: Rect) {
+        if self.panel == Panel::Downloads {
+            self.schedule_thumbnail_sweep();
+        }
         self.nav = None;
         self.anchor = anchor;
         self.panel = panel;
@@ -57,6 +60,9 @@ impl State {
     }
     pub fn dismiss(&mut self) {
         self.nav = None;
+        if self.panel == Panel::Downloads {
+            self.schedule_thumbnail_sweep();
+        }
         self.panel = Panel::Closed;
         if matches!(
             self.work.editor.focus,
@@ -161,6 +167,9 @@ impl State {
         }
     }
     fn close_win(&mut self, a: App, fold: bool) {
+        if matches!(a, Finder | Photos | Music | Videos | Preview) && !fold {
+            self.schedule_thumbnail_sweep();
+        }
         if !self.demo
             && (!self.shell || self.plugins.active(2))
             && self.pref.motion
@@ -479,6 +488,7 @@ impl State {
             self.read(Finder, self.finder.path.clone(), false);
         }
         if v == Toggle::Desktop {
+            self.schedule_thumbnail_sweep();
             self.desktop.deselect();
             if !self.pref.show_desktop {
                 self.desktop.entries.clear();
@@ -516,6 +526,14 @@ impl State {
             Slide::DockGap => &mut self.pref.style.gap,
             Slide::DockMargin => &mut self.pref.style.margin,
             Slide::DockTint => &mut self.pref.style.dock_tint,
+            Slide::DockTransparency => {
+                if self.pref.style.dock_transparency != Some(v) {
+                    self.pref.style.dock_transparency = Some(v);
+                    self.mark();
+                }
+                return;
+            }
+            Slide::DockBorderTransparency => &mut self.pref.style.dock_border_transparency,
             Slide::Rounding => &mut self.pref.style.rounding,
             Slide::BarShade => &mut self.pref.style.bar_shade,
             Slide::IconScale => &mut self.pref.style.icon_scale,
@@ -580,6 +598,11 @@ impl State {
             }
             Act::BarLook(v) => {
                 self.pref.style.bar = v.min(2);
+                self.mark();
+            }
+            Act::ResetDockTransparency => {
+                self.pref.style.dock_transparency = None;
+                self.pref.style.dock_border_transparency = 0.;
                 self.mark();
             }
             Act::ResetStyle => {
@@ -1170,6 +1193,7 @@ impl State {
         )));
     }
     pub fn read_reply(&mut self, a: App, ticket: u64, mut entries: Option<Vec<File>>) {
+        self.schedule_thumbnail_sweep();
         if a == Apps && self.desktop.ticket == ticket {
             self.layout.slots.clear();
         }
@@ -1232,6 +1256,44 @@ impl State {
             }
         }
     }
+    fn hit_file(&self, cmd: FilesCmd) -> Option<&File> {
+        match cmd {
+            FilesCmd::Item(i) => self.finder.entries.get(i),
+            FilesCmd::Desk(i) => self.desktop.entries.get(i),
+            FilesCmd::Stack(i) => self.downloads.entries.get(i),
+            FilesCmd::Library(i) => self.library.entries.get(i),
+            _ => None,
+        }
+    }
+    fn schedule_thumbnail_sweep(&mut self) {
+        self.thumbnail_sweep.get_or_insert_with(Instant::now);
+    }
+    // Prune after a short grace period for scrolling back. A single view's
+    // hit list isn't sufficient: another monitor may still need the image.
+    pub fn trim_thumbnails<'a>(&mut self, views: impl Iterator<Item = &'a Hit>) -> bool {
+        if self
+            .thumbnail_sweep
+            .is_none_or(|t| t.elapsed() < Duration::from_secs(2))
+        {
+            return false;
+        }
+        self.thumbnail_sweep = None;
+        let keep: std::collections::HashSet<_> = self
+            .hits
+            .iter()
+            .map(|h| h.act)
+            .chain(views.map(|h| h.act))
+            .filter_map(|act| match act {
+                Act::File(cmd) => self.hit_file(cmd).map(File::id),
+                _ => None,
+            })
+            .chain(self.work.quick.iter().map(File::id))
+            .collect();
+        let before = self.requests.len();
+        self.requests
+            .retain(|key| !key.starts_with("file:") || keep.contains(key));
+        before != self.requests.len()
+    }
     pub fn prepare_icons(&mut self) {
         let mut needed = Vec::new();
         let mut native = Vec::new();
@@ -1245,14 +1307,7 @@ impl State {
         for hit in &self.hits {
             match hit.act {
                 Act::File(cmd) => {
-                    let v = match cmd {
-                        FilesCmd::Item(i) => self.finder.entries.get(i),
-                        FilesCmd::Desk(i) => self.desktop.entries.get(i),
-                        FilesCmd::Stack(i) => self.downloads.entries.get(i),
-                        FilesCmd::Library(i) => self.library.entries.get(i),
-                        _ => None,
-                    };
-                    if let Some(f) = v
+                    if let Some(f) = self.hit_file(cmd)
                         && (matches!(cmd, FilesCmd::Desk(_))
                             || matches!(
                                 f.kind,
@@ -1323,6 +1378,9 @@ impl State {
         }
         for (key, path, icon) in needed {
             if self.requests.insert(key.clone()) {
+                if key.starts_with("file:") {
+                    self.schedule_thumbnail_sweep();
+                }
                 self.effects
                     .push(Effect::Job(Job::Thumbnail(key, path, icon)));
             }

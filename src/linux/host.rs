@@ -344,17 +344,11 @@ impl Host {
                     self.render = true;
                 }
                 Reply::Icon(key, Some(px)) => {
-                    if self.art.extra.get_mut().len()
-                        > s.programs.len() + s.desktop.entries.len() + 320
-                    {
-                        self.art
-                            .extra
-                            .get_mut()
-                            .retain(|k, _| !k.starts_with("file:"));
-                        s.requests.retain(|k| !k.starts_with("file:"));
+                    if !s.requests.contains(&key) {
+                        continue;
                     }
                     let file = key.starts_with("file:");
-                    if let Ok(bmp) = px.upload(&self.canvas) {
+                    if let Ok(bmp) = px.into_texture(&self.canvas) {
                         self.art.extra.get_mut().insert(key, bmp);
                     }
                     for v in &mut self.views {
@@ -401,7 +395,7 @@ impl Host {
                         && path == f.path
                     {
                         self.art.photo = px
-                            .and_then(|p| p.upload(&self.canvas).ok())
+                            .and_then(|p| self.canvas.owned_bitmap(p).ok())
                             .map(|v| (f.id(), v));
                         s.work.quick_ready = true;
                         self.render = true;
@@ -479,6 +473,9 @@ impl Host {
         }
     }
     fn tick(&mut self) {
+        if self.state.work.quick.is_none() {
+            self.art.photo = None;
+        }
         if self
             .state
             .dirty
@@ -758,6 +755,15 @@ impl Host {
             if v.visible && !v.minimized {
                 v.animate(&self.state);
             }
+        }
+        if self
+            .state
+            .trim_thumbnails(self.views.iter().flat_map(View::hits))
+        {
+            self.art
+                .extra
+                .get_mut()
+                .retain(|k, _| self.state.requests.contains(k));
         }
         self.displays[self.selected].apply(&mut self.state);
         self.render = false;

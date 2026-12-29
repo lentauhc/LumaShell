@@ -6,6 +6,7 @@ use crate::glass::{Pack, SIDE};
 #[derive(Clone, Copy)]
 pub(super) enum Surface {
     Dock,
+    DockTip,
     Bar,
     Window,
     Menu,
@@ -24,7 +25,7 @@ impl Ui<'_> {
     pub(super) fn material(&self, surface: Surface) -> Option<&Pack> {
         let st = &self.s.pref.style;
         let on = match surface {
-            Surface::Dock => st.glass_dock,
+            Surface::Dock | Surface::DockTip => st.glass_dock,
             Surface::Bar => st.glass_bar,
             Surface::Window => st.glass_windows,
             Surface::Menu | Surface::Search => st.glass_menus,
@@ -134,6 +135,20 @@ impl Ui<'_> {
             sample(b.sub(b.w - d - step, 0., step, b.h), -offset, 0.);
         }
     }
+    // Simulate edge refraction without sampling other applications.
+    pub(super) fn lens_edge(&self, pack: &Pack, b: Rect, rad: f32, lens: f32) {
+        if lens <= 0. {
+            return;
+        }
+        let step = 1. / self.s.scale.max(0.7);
+        let color = self.p.tint.mix(WHITE, 0.55);
+        for (i, &bend) in pack.bend().iter().enumerate() {
+            let inset = (i as f32 + 0.5) * step;
+            let alpha = 0.12 * lens * (bend as f32 / 255.);
+            self.c
+                .rim(b.inset(inset), (rad - inset).max(0.), color.a(alpha), step);
+        }
+    }
     /// Returns false when the selected surface should use the classic style.
     pub(super) fn liquid(
         &self,
@@ -149,6 +164,11 @@ impl Ui<'_> {
         let s = self.s;
         let style = &s.pref.style;
         let effect = pack.optics(style);
+        let rim = if matches!(surface, Surface::Dock) {
+            1. - style.dock_border_transparency
+        } else {
+            1.
+        };
         let c = self.c;
         let rad = radius.max(0.).min(b.h.min(b.w) * 0.5);
         let reading = matches!(
@@ -211,25 +231,13 @@ impl Ui<'_> {
                     )),
                     opacity,
                 );
-                self.refract(pack, b, bounds, effect.lens);
+                self.refract(pack, b, bounds, effect.lens * rim);
             }
             c.unmask();
         }
         c.round(b, rad, backing.mix(self.p.tint, effect.tint * 0.45).a(body));
-        if live && effect.lens > 0. {
-            // The compositor owns the background pixels. Model the optical
-            // falloff at the edge without substituting a strip of wallpaper.
-            let step = 1. / s.scale.max(0.7);
-            for (i, &bend) in pack.bend().iter().enumerate() {
-                let inset = (i as f32 + 0.5) * step;
-                let alpha = 0.12 * effect.lens * (bend as f32 / 255.);
-                c.rim(
-                    b.inset(inset),
-                    (rad - inset).max(0.),
-                    self.p.tint.mix(WHITE, 0.55).a(alpha),
-                    step,
-                );
-            }
+        if live {
+            self.lens_edge(pack, b, rad, effect.lens * rim);
         }
         if effect.shine > 0. {
             let spec = effect.shine;
@@ -260,7 +268,7 @@ impl Ui<'_> {
             );
         }
         if !matches!(surface, Surface::Window) {
-            self.liquid_rim(pack, b, rad, effect.shine);
+            self.liquid_rim(pack, b, rad, effect.shine * rim);
         }
         true
     }

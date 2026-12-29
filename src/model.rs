@@ -240,6 +240,8 @@ pub enum Slide {
     DockMargin,
     Rounding,
     DockTint,
+    DockTransparency,
+    DockBorderTransparency,
     BarShade,
     IconScale,
     Input(crate::settings_db::InputSetting),
@@ -259,7 +261,9 @@ impl Slide {
             Self::Scale => (16. + 14. * x).round() / 20.,
             Self::Size => (28. + 50. * x).round(),
             Self::Zoom => 1.1 + x,
-            Self::Brightness(_) => (x * 100.).round() / 100.,
+            Self::Brightness(_) | Self::DockTransparency | Self::DockBorderTransparency => {
+                (x * 100.).round() / 100.
+            }
             Self::DockGap => (6. + 64. * x).round() / 100.,
             Self::DockMargin => (28. * x).round(),
             Self::IconScale => (65. + 50. * x).round() / 100.,
@@ -331,6 +335,7 @@ pub enum Act {
     Indicator(u8),
     BarLook(u8),
     ResetStyle,
+    ResetDockTransparency,
     Plugin(usize),
     TrayItem(u64),
     Speed(u8),
@@ -663,6 +668,7 @@ pub struct State {
     pub library: Folder,
     pub loaded: bool,
     pub requests: HashSet<String>,
+    pub thumbnail_sweep: Option<Instant>,
     pub toast: Option<Toast>,
     pub restore: Option<Removed>,
     pub blink: Instant,
@@ -750,6 +756,7 @@ impl State {
             library: Folder::default(),
             loaded: false,
             requests: HashSet::new(),
+            thumbnail_sweep: None,
             toast: None,
             restore: None,
             blink: now,

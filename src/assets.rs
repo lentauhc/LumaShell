@@ -20,7 +20,25 @@ pub struct Pixels {
     pub h: u32,
     pub bgra: Vec<u8>,
 }
+#[derive(Clone)]
+pub struct Texture {
+    pub bitmap: Bitmap,
+    pub transparent: bool,
+}
 impl Pixels {
+    #[cfg(target_os = "linux")]
+    pub fn into_texture(self, c: &Canvas) -> Result<Texture> {
+        Ok(Texture {
+            transparent: self.bgra.as_chunks::<4>().0.iter().any(|p| p[3] != 255),
+            bitmap: c.owned_bitmap(self)?,
+        })
+    }
+    pub fn texture(&self, c: &Canvas) -> Result<Texture> {
+        Ok(Texture {
+            bitmap: self.upload(c)?,
+            transparent: self.bgra.as_chunks::<4>().0.iter().any(|p| p[3] != 255),
+        })
+    }
     pub fn upload(&self, c: &Canvas) -> Result<Bitmap> {
         c.upload(self.w, self.h, &self.bgra)
     }
@@ -79,6 +97,17 @@ pub fn load_photo(path: &Path, max_side: u32) -> Result<Pixels> {
             GENERIC_READ,
             WICDecodeMetadataCacheOnDemand,
         )?;
+        decode_photo(&fac, &decoder, max_side)
+    }
+}
+
+#[cfg(windows)]
+fn decode_photo(
+    fac: &IWICImagingFactory,
+    decoder: &IWICBitmapDecoder,
+    max_side: u32,
+) -> Result<Pixels> {
+    unsafe {
         let frame = decoder.GetFrame(0)?;
         let (mut w, mut h) = (0, 0);
         frame.GetSize(&mut w, &mut h)?;
@@ -113,6 +142,103 @@ pub fn load_photo(path: &Path, max_side: u32) -> Result<Pixels> {
         let mut bgra = vec![0u8; (w * h * 4) as usize];
         converter.CopyPixels(std::ptr::null(), 4 * w, &mut bgra)?;
         Ok(Pixels { w, h, bgra })
+    }
+}
+
+// Recreate the full-size bitmap after a device change even if the original
+// file is moved. Keep the file's bytes only when smaller than its BGRA image.
+#[cfg(windows)]
+pub struct PhotoBackup {
+    bytes: Vec<u8>,
+    preview: Pixels,
+}
+
+#[cfg(windows)]
+fn decode_wallpaper(bytes: &[u8]) -> Result<Pixels> {
+    unsafe {
+        let fac: IWICImagingFactory =
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+        let stream =
+            windows::Win32::UI::Shell::SHCreateMemStream(Some(bytes)).ok_or(E_INVALIDARG)?;
+        let decoder =
+            fac.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)?;
+        decode_photo(&fac, &decoder, 5120)
+    }
+}
+
+#[cfg(windows)]
+pub fn load_wallpaper(path: &Path) -> Result<(Pixels, Option<PhotoBackup>)> {
+    use std::io::Read;
+    const LIMIT: u64 = 24 * 1024 * 1024;
+    if let Ok(file) = std::fs::File::open(path)
+        && file
+            .metadata()
+            .is_ok_and(|m| m.is_file() && m.len() <= LIMIT)
+    {
+        let mut bytes = Vec::new();
+        if file.take(LIMIT + 1).read_to_end(&mut bytes).is_ok()
+            && bytes.len() <= LIMIT as usize
+            && let Ok(pixels) = decode_wallpaper(&bytes)
+        {
+            let backup = (pixels.bgra.len() > bytes.len() + 3 * 1024 * 1024).then(|| {
+                bytes.shrink_to_fit();
+                PhotoBackup {
+                    bytes,
+                    preview: pixels.preview(),
+                }
+            });
+            return Ok((pixels, backup));
+        }
+    }
+    load_photo(path, 5120).map(|pixels| (pixels, None))
+}
+
+#[cfg(windows)]
+enum WallSource {
+    Raw {
+        pixels: Pixels,
+        animated: bool,
+        preview: std::cell::OnceCell<Pixels>,
+    },
+    Photo {
+        staging: std::cell::RefCell<Option<Pixels>>,
+        backup: PhotoBackup,
+    },
+}
+#[cfg(windows)]
+impl WallSource {
+    fn new(pixels: Pixels, backup: Option<PhotoBackup>, animated: bool) -> std::rc::Rc<Self> {
+        std::rc::Rc::new(match backup {
+            Some(backup) => Self::Photo {
+                staging: std::cell::RefCell::new(Some(pixels)),
+                backup,
+            },
+            None => Self::Raw {
+                pixels,
+                animated,
+                preview: Default::default(),
+            },
+        })
+    }
+    fn shareable(&self) -> bool {
+        !matches!(self, Self::Raw { animated: true, .. })
+    }
+    fn upload(&self, c: &Canvas) -> Result<Bitmap> {
+        match self {
+            Self::Raw { pixels, .. } => pixels.upload(c),
+            Self::Photo { staging, backup } => match staging.borrow().as_ref() {
+                Some(pixels) => pixels.upload(c),
+                None => decode_wallpaper(&backup.bytes)?.upload(c),
+            },
+        }
+    }
+    fn preview(&self) -> &Pixels {
+        match self {
+            Self::Photo { backup, .. } => &backup.preview,
+            Self::Raw {
+                pixels, preview, ..
+            } => preview.get_or_init(|| pixels.preview()),
+        }
     }
 }
 
@@ -268,17 +394,22 @@ struct Small {
     logo: Pixels,
     silk: Pixels,
     original_frost: std::rc::Rc<Pixels>,
-    original: std::rc::Rc<Pixels>,
+    #[cfg(windows)]
+    original: std::rc::Rc<WallSource>,
     thumbs: Vec<Pixels>,
 }
 pub struct Art {
-    source: std::rc::Rc<Pixels>,
-    preview: std::rc::Rc<std::cell::OnceCell<Pixels>>,
+    #[cfg(windows)]
+    source: std::rc::Rc<WallSource>,
+    #[cfg(windows)]
+    shared_wall: std::cell::OnceCell<Bitmap>,
     #[cfg(windows)]
     pub photo_src: Option<(String, Pixels)>,
     small: std::rc::Rc<Small>,
     pub extra_src: std::rc::Rc<std::cell::RefCell<HashMap<String, Pixels>>>,
+    #[cfg(windows)]
     frost_src: std::rc::Rc<Pixels>,
+    #[cfg(windows)]
     source_only: bool,
     pub silk: Bitmap,
     pub wall: Bitmap,
@@ -287,7 +418,7 @@ pub struct Art {
     pub samples: Vec<Bitmap>,
     pub logo: Bitmap,
     icons: [std::cell::OnceCell<Bitmap>; 23],
-    pub extra: std::cell::RefCell<HashMap<String, Bitmap>>,
+    pub extra: std::cell::RefCell<HashMap<String, Texture>>,
     pub photo: Option<(String, Bitmap)>,
     pub wall_id: usize,
 }
@@ -303,7 +434,8 @@ impl Art {
         let frost_src = std::rc::Rc::new(pixels.blur());
         let small = std::rc::Rc::new(Small {
             original_frost: frost_src.clone(),
-            original: std::rc::Rc::new(pixels),
+            #[cfg(windows)]
+            original: WallSource::new(pixels, None, false),
             thumbs: (1..5).map(|i| landscape(i, 232, 138)).collect(),
             icons: (0..23).map(|i| icon(&atlas, i)).collect(),
             logo: apple(&atlas),
@@ -312,11 +444,14 @@ impl Art {
         let silk = small.silk.upload(c)?;
         let icons = Default::default();
         let logo = small.logo.upload(c)?;
+        #[cfg(windows)]
         let wall = if source_only {
             logo.clone()
         } else {
             small.original.upload(c)?
         };
+        #[cfg(target_os = "linux")]
+        let wall = c.owned_bitmap(pixels)?;
         let frost = frost_src.upload(c)?;
         let mut samples = vec![wall.clone()];
         if !source_only {
@@ -325,14 +460,18 @@ impl Art {
             }
         }
         let mut this = Self {
+            #[cfg(windows)]
             source: small.original.clone(),
-            preview: Default::default(),
+            #[cfg(windows)]
+            shared_wall: Default::default(),
+            #[cfg(windows)]
             source_only,
             #[cfg(windows)]
             photo_src: None,
             silk,
             small,
             extra_src: Default::default(),
+            #[cfg(windows)]
             frost_src,
             wall,
             frost,
@@ -365,7 +504,7 @@ impl Art {
         Ok(Self {
             silk: self.small.silk.upload(c)?,
             source: self.source.clone(),
-            preview: self.preview.clone(),
+            shared_wall: Default::default(),
             source_only: false,
             #[cfg(windows)]
             photo_src: None,
@@ -387,12 +526,21 @@ impl Art {
     pub fn for_window(&self, c: &Canvas, full: bool, settings: bool) -> Result<Self> {
         let mut out = self.strip(c)?;
         if settings {
-            out.wall = self
-                .preview
-                .get_or_init(|| self.source.preview())
-                .upload(c)?;
+            out.wall = self.source.preview().upload(c)?;
         } else if full {
-            out.wall = self.source.upload(c)?;
+            // One texture for compatible desktops. Direct2D rejects sharing
+            // across resource domains, so keep the original upload fallback.
+            out.wall = if c.is_hwnd() && self.source_only && self.source.shareable() {
+                if let Some(first) = self.shared_wall.get() {
+                    c.share_bitmap(first).or_else(|_| self.source.upload(c))?
+                } else {
+                    let first = self.source.upload(c)?;
+                    let _ = self.shared_wall.set(first.clone());
+                    first
+                }
+            } else {
+                self.source.upload(c)?
+            };
         }
         if settings {
             out.samples.push(if self.wall_id == 0 {
@@ -410,35 +558,74 @@ impl Art {
     pub fn outdated(&self, host: &Art) -> bool {
         !std::rc::Rc::ptr_eq(&self.source, &host.source)
     }
+    #[cfg(windows)]
+    pub fn reset_displays(&mut self) {
+        self.shared_wall.take();
+    }
+    #[cfg(windows)]
+    pub fn release_staging(&self) {
+        if let WallSource::Photo { staging, .. } = &*self.source
+            && self.shared_wall.get().is_some()
+        {
+            staging.borrow_mut().take();
+        }
+    }
     // Bitmaps belong to a render target. Share the decoded source across displays,
     // then upload on first use on this specific target, including offscreen frames.
-    pub fn texture(&self, c: &Canvas, key: &str) -> Option<Bitmap> {
+    pub fn texture(&self, c: &Canvas, key: &str) -> Option<Texture> {
         if let Some(img) = self.extra.borrow().get(key) {
             return Some(img.clone());
         }
-        let img = self.extra_src.borrow().get(key)?.upload(c).ok()?;
+        let img = self.extra_src.borrow().get(key)?.texture(c).ok()?;
         self.extra.borrow_mut().insert(key.to_owned(), img.clone());
         Some(img)
     }
+    #[cfg(target_os = "linux")]
     pub fn poster(&mut self, c: &Canvas, pixels: Pixels) -> Result<()> {
-        let wall = if self.source_only {
-            self.logo.clone()
-        } else {
-            pixels.upload(c)?
-        };
+        self.set_wall(c, pixels, 5)
+    }
+    #[cfg(windows)]
+    pub fn poster(
+        &mut self,
+        c: &Canvas,
+        pixels: Pixels,
+        backup: Option<PhotoBackup>,
+        animated: bool,
+    ) -> Result<()> {
+        self.set_wall(c, pixels, 5, (backup, animated))
+    }
+    fn set_wall(
+        &mut self,
+        c: &Canvas,
+        pixels: Pixels,
+        id: usize,
+        #[cfg(windows)] info: (Option<PhotoBackup>, bool),
+    ) -> Result<()> {
         let frost_src = std::rc::Rc::new(pixels.blur());
         let frost = frost_src.upload(c)?;
-        self.frost_src = frost_src;
+        #[cfg(windows)]
+        {
+            let wall = if self.source_only {
+                self.logo.clone()
+            } else {
+                pixels.upload(c)?
+            };
+            self.frost_src = frost_src;
+            self.wall = wall;
+            self.shared_wall.take();
+            self.source = WallSource::new(pixels, info.0, info.1);
+        }
+        #[cfg(target_os = "linux")]
+        {
+            self.wall = c.owned_bitmap(pixels)?;
+        }
         self.frost = frost;
-        self.wall = wall;
-        self.preview = Default::default();
-        self.source = std::rc::Rc::new(pixels);
-        self.wall_id = 5;
+        self.wall_id = id;
         Ok(())
     }
     #[cfg(target_os = "linux")]
-    pub fn update_frame(&mut self, c: &Canvas, px: &Pixels) -> Result<()> {
-        self.wall = px.upload(c)?;
+    pub fn update_frame(&mut self, c: &Canvas, px: Pixels) -> Result<()> {
+        self.wall = c.owned_bitmap(px)?;
         Ok(())
     }
     #[cfg(windows)]
@@ -457,11 +644,14 @@ impl Art {
     pub fn select(&mut self, c: &Canvas, id: usize, path: &str) -> Result<()> {
         if id == 0 {
             let frost = self.small.original_frost.upload(c)?;
-            self.frost_src = self.small.original_frost.clone();
+            #[cfg(windows)]
+            {
+                self.frost_src = self.small.original_frost.clone();
+                self.shared_wall.take();
+                self.source = self.small.original.clone();
+            }
             self.frost = frost;
             self.wall = self.samples[0].clone();
-            self.preview = Default::default();
-            self.source = self.small.original.clone();
             self.wall_id = 0;
             return Ok(());
         }
@@ -469,20 +659,10 @@ impl Art {
             1..=4 => landscape(id, 1920, 1200),
             _ => load_photo(Path::new(path), 3840)?,
         };
-        let wall = if self.source_only {
-            self.logo.clone()
-        } else {
-            pixels.upload(c)?
-        };
-        let frost_src = std::rc::Rc::new(pixels.blur());
-        let frost = frost_src.upload(c)?;
-        self.frost_src = frost_src;
-        self.frost = frost;
-        self.wall = wall;
-        self.preview = Default::default();
-        self.source = std::rc::Rc::new(pixels);
-        self.wall_id = id;
-        Ok(())
+        #[cfg(windows)]
+        return self.set_wall(c, pixels, id, (None, false));
+        #[cfg(target_os = "linux")]
+        self.set_wall(c, pixels, id)
     }
     pub fn dock_frost(&self, c: &Canvas, screen: Rect, b: Rect, rad: f32, fit: u8, opacity: f32) {
         if opacity <= 0. {
@@ -526,4 +706,42 @@ impl Art {
         }
         c.round(b, rad, fill);
     }
+}
+
+#[cfg(all(windows, test))]
+#[test]
+fn wallpaper_reupload_preserves_every_pixel() {
+    let _com = crate::platform::Apartment::new().unwrap();
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/reference.png");
+    let direct = load_photo(&path, 5120).unwrap();
+    let (pixels, backup) = load_wallpaper(&path).unwrap();
+    assert!(backup.is_some());
+    assert!(pixels.bgra == direct.bgra);
+    let c = Canvas::new(None, direct.w, direct.h).unwrap();
+    let mut host = Art::create(&c, 0, "", true).unwrap();
+    host.poster(&c, pixels, backup, false).unwrap();
+    let first = host.source.upload(&c).unwrap();
+    assert!(host.shared_wall.set(first).is_ok());
+    host.release_staging();
+    let WallSource::Photo { staging, .. } = &*host.source else {
+        panic!()
+    };
+    assert!(staging.borrow().is_none());
+    host.reset_displays();
+    assert!(host.source.preview().bgra == direct.preview().bgra);
+    let reloaded = host.for_window(&c, true, false).unwrap();
+    c.begin(1.);
+    c.bitmap(
+        &reloaded.wall,
+        r(0., 0., direct.w as f32, direct.h as f32),
+        None,
+        1.,
+    );
+    c.end().unwrap();
+    let mut out = vec![0u8; direct.bgra.len()];
+    c.copy_bgra(&mut out).unwrap();
+    assert!(direct.bgra == out);
+    host.poster(&c, direct, None, true).unwrap();
+    assert!(!host.source.shareable());
+    assert!(reloaded.outdated(&host));
 }

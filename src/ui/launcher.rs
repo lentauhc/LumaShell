@@ -141,8 +141,7 @@ impl Ui<'_> {
                 }
                 let a = b.sq(d * scale).shift(0., -11.);
                 let a = if active { a.inset(-2.) } else { a };
-                self.app_icon(icon, a);
-                self.icon_gloss(a, Surface::Search);
+                self.draw_icon(icon, a, Some(Surface::Search));
                 let z = r(b.x + 4., a.bot() + 6., b.w - 8., 24.);
                 let title = s.title(icon);
                 c.ctr(title, z.shift(0., 1.), 14., BLACK.a(0.48));

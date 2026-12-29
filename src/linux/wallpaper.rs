@@ -333,7 +333,7 @@ impl Player {
             {
                 match active.input.try_recv() {
                     Ok(px) => {
-                        wall |= art.update_frame(canvas, &px).is_ok();
+                        wall |= art.update_frame(canvas, px).is_ok();
                         self.last = Some(Instant::now());
                     }
                     Err(mpsc::TryRecvError::Disconnected) => {

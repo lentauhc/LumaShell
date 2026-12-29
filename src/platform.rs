@@ -476,7 +476,11 @@ pub fn shell_icon(item: &IShellItem, side: i32, icon_only: bool) -> Result<Pixel
                     px[3] = 255;
                 }
             }
-            Ok(Pixels { w, h, bgra })
+            let mut pixels = Pixels { w, h, bgra };
+            if icon_only {
+                pixels.normalize_shell_icon();
+            }
+            Ok(pixels)
         })();
         let _ = DeleteObject(hb.into());
         res

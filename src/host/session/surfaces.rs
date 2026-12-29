@@ -483,7 +483,7 @@ pub(super) struct View {
     pub minimized: bool,
     pub canvas: Canvas,
     backdrop: Backdrop,
-    art: Art,
+    pub(super) art: Art,
     dib: Option<Dib>,
     map: Map,
     motion: Motion,
@@ -806,12 +806,6 @@ impl View {
             }
         } else if self.role == Desktop {
             self.moving = s.animate_icon();
-        }
-        if self.art.extra.get_mut().len() > 360 + s.desktop.entries.len() {
-            self.art
-                .extra
-                .get_mut()
-                .retain(|k, _| !k.starts_with("file:"));
         }
         {
             if let Client(Preview) = self.role {

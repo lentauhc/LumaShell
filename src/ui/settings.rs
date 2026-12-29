@@ -858,12 +858,48 @@ impl Rows<'_, '_> {
                 size,
                 size,
             );
-            u.app_icon(icon, icon_box);
-            u.icon_gloss(icon_box, Surface::Dock);
+            u.draw_icon(icon, icon_box, Some(Surface::Dock));
             if f.indicators && (i == 0 || i == 3) {
                 u.dock_indicator(pt(icon_box.cx(), shelf.bot() - size * 0.145), size, false);
             }
         }
+        let header = self.take(29., 4.);
+        c.strong(
+            u.t("Прозрачность", "Transparency"),
+            header.pad(3., 0.),
+            14.,
+            p.ink,
+        );
+        let bg = f.style.dock_transparency;
+        let border = f.style.dock_border_transparency;
+        if bg.is_some() || border > 0. {
+            let reset = header.sub(header.w - 111., 0., 108., header.h);
+            if u.over(reset, Act::ResetDockTransparency) {
+                c.round(reset, 8., p.hover);
+            }
+            c.right(u.t("Сбросить", "Reset"), reset.pad(6., 0.), 13.5, p.tint);
+            u.region(reset, Act::ResetDockTransparency);
+        }
+        let b = self.group(2);
+        self.range(
+            b,
+            0,
+            u.t("Фон Dock", "Dock background"),
+            Slide::DockTransparency,
+            bg.unwrap_or(f.glass),
+            &bg.map_or_else(
+                || u.t("Авто", "Auto").to_owned(),
+                |v| format!("{:.0}%", v * 100.),
+            ),
+        );
+        self.range(
+            b,
+            1,
+            u.t("Обводка Dock", "Dock outline"),
+            Slide::DockBorderTransparency,
+            border,
+            &format!("{:.0}%", border * 100.),
+        );
         let b = self.group(3);
         self.range(
             b,

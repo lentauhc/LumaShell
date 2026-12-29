@@ -578,6 +578,123 @@ impl Surface {
     }
 }
 #[test]
+fn thumbnail_sweep_keeps_all_monitors_and_allows_reload() {
+    let mut s = fixture();
+    let file = |name: &str| File::new(PathBuf::from(name), false, 123, 0);
+    s.finder.entries = vec![file("visible.png"), file("scrolled.png")];
+    s.desktop.entries = vec![file("other-screen.png")];
+    s.work.quick = Some(file("preview.png"));
+    let hit = |cmd| Hit {
+        act: Act::File(cmd),
+        ..Hit::default()
+    };
+    s.hits = vec![hit(FilesCmd::Item(0))];
+    let other = [hit(FilesCmd::Desk(0))];
+    let past = Instant::now() - Duration::from_secs(3);
+    s.requests = [
+        "file:visible.png",
+        "file:scrolled.png",
+        "file:other-screen.png",
+        "file:preview.png",
+        "app",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    s.thumbnail_sweep = Some(Instant::now());
+    assert!(!s.trim_thumbnails(other.iter()));
+    s.thumbnail_sweep = Some(past);
+    assert!(s.trim_thumbnails(other.iter()));
+    assert_eq!(s.requests.len(), 4);
+    assert!(!s.requests.contains("file:scrolled.png"));
+    s.hits.push(hit(FilesCmd::Item(1)));
+    s.prepare_icons();
+    assert!(s.requests.contains("file:scrolled.png"));
+    assert!(s.thumbnail_sweep.is_some());
+}
+
+#[test]
+fn dock_transparency_round_trips_and_resets_only_the_dock() {
+    let mut s = fixture();
+    s.pref = serde_json::from_str(r#"{"glass":0.43,"style":{"dock_tint":0.32}}"#).unwrap();
+    assert_eq!(s.pref.style.dock_transparency, None);
+    assert_eq!(s.pref.style.dock_border_transparency, 0.);
+    s.pref.style.dock_transparency = Some(0.25);
+    s.pref.style.dock_border_transparency = 0.87;
+    s.pref = serde_json::from_slice(&serde_json::to_vec(&s.pref).unwrap()).unwrap();
+    assert_eq!(s.pref.style.dock_transparency, Some(0.25));
+    assert_eq!(s.pref.style.dock_border_transparency, 0.87);
+    s.dispatch(Act::ResetDockTransparency, Rect::default());
+    assert_eq!(s.pref.style.dock_transparency, None);
+    assert_eq!(s.pref.style.dock_border_transparency, 0.);
+    assert_eq!(s.pref.glass, 0.43);
+    assert_eq!(s.pref.style.dock_tint, 0.32);
+}
+
+#[test]
+fn dock_background_outline_and_icon_have_independent_alpha() {
+    let mut q = Surface::new(240, 88);
+    let mut s = fixture();
+    s.screen = r(0., 0., 240., 88.);
+    s.shell = true;
+    s.demo = false;
+    s.scale = 1.;
+    s.pointer = pt(-1., -1.);
+    s.dock_visible = 1.;
+    s.dock_area = r(8., 8., 224., 72.);
+    s.dock_items = vec![(Icon::Link(0), r(32., 20., 48., 48.))];
+    s.set_catalog(vec![Link {
+        name: "Test".into(),
+        key: "glyph".into(),
+        search: "test".into(),
+        target: String::new(),
+        executable: String::new(),
+        pin_rank: None,
+        id: None,
+    }]);
+    s.material = Some(crate::glass::Pack::fixture());
+    s.pref.style.glass_dock = true;
+    s.pref.style.dock_tint = 0.85;
+    let glyph = crate::assets::Pixels::generate(48, 48, |x, y| {
+        if (18..30).contains(&x) || (18..30).contains(&y) {
+            [32, 64, 90, 255]
+        } else {
+            [0; 4]
+        }
+    })
+    .app_icon()
+    .unwrap()
+    .texture(&q.c)
+    .unwrap();
+    q.art.extra.get_mut().insert("glyph".into(), glyph);
+    let render = |s: &State| {
+        let hits = ui::edge_scaled(s, &q.c, &q.art, false, pt(0., 0.), 1.);
+        q.c.end().unwrap();
+        assert!(hits.iter().any(|h| h.act == Act::Dock(Icon::Link(0))));
+        let mut out = vec![0; 240 * 88 * 4];
+        q.c.copy_bgra(&mut out).unwrap();
+        move |x: usize, y: usize| out[(y * 240 + x) * 4 + 3]
+    };
+    for glass in [false, true] {
+        s.pref.style.enabled = glass;
+        s.pref.style.dock_border_transparency = 1.;
+        for (t, alpha) in [(0., 255), (0.5, 128), (1., 0)] {
+            s.pref.style.dock_transparency = Some(t);
+            let px = render(&s);
+            assert!(px(140, 44).abs_diff(alpha) <= 1);
+            assert!(px(40, 28).abs_diff(alpha) <= 1, "backplate behind icon");
+            assert_eq!(px(56, 44), 255);
+        }
+        let clear = render(&s);
+        assert!((6..14).all(|y| clear(140, y) <= 1));
+        s.pref.style.dock_border_transparency = 0.;
+        let rim = render(&s);
+        assert!((6..14).any(|y| rim(140, y) > 10));
+        assert!(rim(140, 44) <= 1);
+    }
+}
+
+#[test]
 fn reference_render_stays_aligned() {
     let q = Surface::new(1610, 1046);
     let mut s = fixture();
@@ -1081,6 +1198,8 @@ fn every_slider_commits_only_on_release_and_escape_discards_preview() {
         Slide::DockMargin,
         Slide::Rounding,
         Slide::DockTint,
+        Slide::DockTransparency,
+        Slide::DockBorderTransparency,
         Slide::BarShade,
         Slide::IconScale,
         Slide::Zoom,
@@ -1134,6 +1253,8 @@ fn every_slider_commits_only_on_release_and_escape_discards_preview() {
             Slide::DockMargin => assert_eq!(s.pref.style.margin, 28.),
             Slide::Rounding => assert_eq!(s.pref.style.rounding, 1.),
             Slide::DockTint => assert_eq!(s.pref.style.dock_tint, 1.),
+            Slide::DockTransparency => assert_eq!(s.pref.style.dock_transparency, Some(1.)),
+            Slide::DockBorderTransparency => assert_eq!(s.pref.style.dock_border_transparency, 1.),
             Slide::BarShade => assert_eq!(s.pref.style.bar_shade, 1.),
             Slide::IconScale => assert_eq!(s.pref.style.icon_scale, 1.15),
             Slide::Zoom => assert_eq!(s.pref.zoom, 2.1),

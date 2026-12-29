@@ -282,6 +282,9 @@ pub struct View {
     pub drag_files: Rc<RefCell<Vec<String>>>,
 }
 impl View {
+    pub fn hits(&self) -> &[Hit] {
+        &self.map.hits
+    }
     pub fn xid(&self) -> Option<u32> {
         self.win
             .window()?

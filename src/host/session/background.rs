@@ -92,7 +92,11 @@ impl Background {
         s.wall_pending = false;
         let (w, h) = (frame.pixels.w, frame.pixels.h);
         let pixels = frame.pixels;
-        if host.art.poster(&host.canvas, pixels).is_err() {
+        if host
+            .art
+            .poster(&host.canvas, pixels, frame.backup, frame.animated)
+            .is_err()
+        {
             s.notify(
                 s.t("Не удалось отобразить обои", "Cannot display wallpaper"),
                 Some(Settings),

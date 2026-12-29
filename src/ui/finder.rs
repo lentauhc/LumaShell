@@ -8,8 +8,9 @@ impl Ui<'_> {
             self.folder_icon(b, false);
             return;
         }
-        if let Some(image) = texture.as_ref() {
-            if f.kind == Kind::Image {
+        if let Some(texture) = texture.as_ref() {
+            let image = &texture.bitmap;
+            if f.kind == Kind::Image && !texture.transparent {
                 let size = bitmap_size(image);
                 let ratio = (b.w / size.width).min(b.h / size.height);
                 let v = b.centered(size.width * ratio, size.height * ratio);

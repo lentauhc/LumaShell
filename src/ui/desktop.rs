@@ -465,56 +465,95 @@ impl Ui<'_> {
         let rad = rad.clamp(1., b.h.min(b.w).max(2.) * 0.5);
         let glass = s.pref.glass;
         let animated = s.wall_meta.is_some_and(|meta| meta.3);
+        let st = &s.pref.style;
+        let rim = 1. - st.dock_border_transparency;
+        let shadow = st.dock_transparency.map_or(1., |t| (4. * (1. - t)).min(1.));
         // A fine shadow follows the outer edge only. Filling the interior with
         // the shadow made clear glass look grey, particularly over video.
         let px = 1. / s.scale.max(0.5);
-        for i in 0..9 {
-            let d = 1. + i as f32 * 1.25;
-            c.rim(
-                b.shift(0., d * 0.4).inset(-d * 0.5),
-                rad + d * 0.5,
-                BLACK.a(0.042 * (1. - i as f32 / 10.).powi(2)),
-                d,
-            );
+        if shadow > 0. {
+            for i in 0..9 {
+                let d = 1. + i as f32 * 1.25;
+                c.rim(
+                    b.shift(0., d * 0.4).inset(-d * 0.5),
+                    rad + d * 0.5,
+                    BLACK.a(0.042 * (1. - i as f32 / 10.).powi(2) * shadow),
+                    d,
+                );
+            }
         }
-        if self.liquid(Surface::Dock, screen, b, rad, self.p.dark) {
+        if let Some(t) = st.dock_transparency {
+            // A single translucent fill keeps the requested alpha independent
+            // of tint, specular highlights and the wallpaper. Leave one alpha
+            // step for hit testing on Windows layered windows.
+            let alpha = (1. - t).max(if cfg!(windows) && s.shell {
+                1. / 255.
+            } else {
+                0.
+            });
+            let material = self.material(Surface::Dock);
+            let (sheet, shine) = if let Some(pack) = material {
+                let fx = pack.optics(st);
+                (
+                    self.p
+                        .choose(0xf7faff, 0x10131f)
+                        .mix(self.p.tint, fx.tint * 0.45),
+                    fx.shine,
+                )
+            } else {
+                (self.p.choose(0xf5f8ff, 0x242636), 0.72)
+            };
+            let fill = sheet.mix(self.p.tint, st.dock_tint * 0.56);
+            c.gradient(
+                b,
+                rad,
+                fill.mix(WHITE, 0.23 * shine).a(alpha),
+                fill.mix(BLACK, 0.09 * shine).a(alpha),
+            );
+            if let Some(pack) = material {
+                let fx = pack.optics(st);
+                self.lens_edge(pack, b, rad, fx.lens * rim);
+                self.liquid_rim(pack, b, rad, shine * rim);
+                return;
+            }
+        } else if self.liquid(Surface::Dock, screen, b, rad, self.p.dark) {
+            c.round(b, rad, self.p.tint.a(st.dock_tint * 0.56));
+            return;
+        } else {
+            let density = 1. - glass;
+            let frost = if animated { 0. } else { 0.19 + 0.63 * density };
+            let sheet = self.p.choose(0xf5f8ff, 0x242636);
+            let tint = if self.p.dark { 0.13 } else { 0.092 };
+            self.art
+                .dock_frost(c, screen, b, rad, s.pref.wallpaper_fit, frost);
+            if s.pref.side == 0 && s.pref.wall == 0 {
+                let norm = 403. / screen.w;
+                c.mask(b, rad, 1.);
+                c.bitmap(
+                    &self.art.silk,
+                    b,
+                    Some(r((b.x - screen.x) * norm, 0., b.w * norm, 17.)),
+                    0.22 * glass,
+                );
+                c.unmask();
+            }
+            c.round(
+                b,
+                rad,
+                sheet.a(tint + 0.36 * density * density + if animated { 0.09 } else { 0. }),
+            );
             c.round(b, rad, self.p.tint.a(s.pref.style.dock_tint * 0.56));
+            c.gradient(b, rad, WHITE.a(0.145), BLACK.a(0.054));
+        }
+        if rim <= 0. {
             return;
         }
-        let density = 1. - glass;
-        let frost = if animated { 0. } else { 0.19 + 0.63 * density };
-        let sheet = if self.p.dark {
-            rgb(0x242636)
-        } else {
-            rgb(0xf5f8ff)
-        };
-        let tint = if self.p.dark { 0.13 } else { 0.092 };
-        self.art
-            .dock_frost(c, screen, b, rad, s.pref.wallpaper_fit, frost);
-        if s.pref.side == 0 && s.pref.wall == 0 {
-            let norm = 403. / screen.w;
-            c.mask(b, rad, 1.);
-            c.bitmap(
-                &self.art.silk,
-                b,
-                Some(r((b.x - screen.x) * norm, 0., b.w * norm, 17.)),
-                0.22 * glass,
-            );
-            c.unmask();
-        }
-        c.round(
-            b,
-            rad,
-            sheet.a(tint + 0.36 * density * density + if animated { 0.09 } else { 0. }),
-        );
-        c.round(b, rad, self.p.tint.a(s.pref.style.dock_tint * 0.56));
-        c.gradient(b, rad, WHITE.a(0.145), BLACK.a(0.054));
-        c.rim(b, rad, BLACK.a(0.24), 0.9 * px);
-        c.rim(b.inset(px * 0.85), rad - px * 0.85, WHITE.a(0.42), px);
-        c.rim(b.inset(2. * px), rad - 2. * px, WHITE.a(0.065), px);
+        c.rim(b, rad, BLACK.a(0.24 * rim), 0.9 * px);
+        c.rim(b.inset(px * 0.85), rad - px * 0.85, WHITE.a(0.42 * rim), px);
+        c.rim(b.inset(2. * px), rad - 2. * px, WHITE.a(0.065 * rim), px);
         // A narrow specular highlight along the light-facing edge.
         c.clip(b.row(-px, rad * 0.56 + px));
-        c.rim(b.inset(px * 0.85), rad - px * 0.85, WHITE.a(0.28), px);
+        c.rim(b.inset(px * 0.85), rad - px * 0.85, WHITE.a(0.28 * rim), px);
         c.unclip();
     }
     pub(super) fn dock_indicator(&self, q: Point, unit: f32, vert: bool) {
@@ -610,8 +649,7 @@ impl Ui<'_> {
                 c.round(box_, unit * 0.25, BLACK.a(0.13));
                 continue;
             }
-            self.app_icon(icon, box_);
-            self.icon_gloss(box_, Surface::Dock);
+            self.draw_icon(icon, box_, Some(Surface::Dock));
             if s.pressed.as_ref().is_some_and(|p| p.hit.act == act) {
                 c.round(box_, box_.w * 0.23, BLACK.a(0.21));
             }
@@ -652,7 +690,7 @@ impl Ui<'_> {
             }
             .keep_in(s.screen.inset(6.));
             c.shadow(b, 10., 10., 3., 0.18);
-            if !self.liquid(Surface::Dock, s.screen, b, 10., self.p.dark) {
+            if !self.liquid(Surface::DockTip, s.screen, b, 10., self.p.dark) {
                 c.round(b, 10., self.p.choose(0xf6f6f8, 0x35353a).a(0.94));
             } else {
                 c.round(b, 10., self.p.base.a(0.55));

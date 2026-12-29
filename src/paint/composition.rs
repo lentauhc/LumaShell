@@ -17,6 +17,14 @@ use windows::Win32::{
 #[derive(Default)]
 pub struct LauncherDevice(Option<ID3D11Device>);
 impl LauncherDevice {
+    pub fn trim(&self) {
+        if let Some(device) = &self.0
+            && let Ok(dxgi) = device.cast::<IDXGIDevice3>()
+        {
+            unsafe { dxgi.Trim() }
+        }
+    }
+
     pub(super) fn reuse(&mut self, target: &ID2D1RenderTarget) -> Result<()> {
         unsafe {
             let gpu: ID3D11Device = target

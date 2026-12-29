@@ -81,6 +81,7 @@ pub fn supported(path: &Path) -> bool {
 }
 pub struct Frame {
     pub pixels: Pixels,
+    pub backup: Option<assets::PhotoBackup>,
     pub backend: &'static str,
     pub animated: bool,
     pub cycle: u64,
@@ -239,9 +240,19 @@ impl Presenter {
         bytes
     }
     fn present(&mut self, pixels: Pixels, backend: &'static str, animated: bool) {
+        self.post(pixels, backend, animated, None);
+    }
+    fn post(
+        &mut self,
+        pixels: Pixels,
+        backend: &'static str,
+        animated: bool,
+        backup: Option<assets::PhotoBackup>,
+    ) {
         self.serial += 1;
         let frame = Frame {
             pixels,
+            backup,
             backend,
             animated,
             cycle: self.cycle,
@@ -259,7 +270,8 @@ impl Presenter {
         let _com = platform::Apartment::new()?;
         match kind(path) {
             Kind::Picture => {
-                self.present(assets::load_photo(path, 5120)?, "Windows Imaging", false)
+                let (pixels, backup) = assets::load_wallpaper(path)?;
+                self.post(pixels, "Windows Imaging", false, backup);
             }
             Kind::Gif | Kind::WebP => self.animation(path)?,
             Kind::Video => {
