@@ -318,6 +318,19 @@ impl Canvas {
             self.unclip();
         }
     }
+    pub fn scaled(&self, scale: f32, center: Point, paint: impl FnOnce()) {
+        if scale == 1. {
+            return paint();
+        }
+        let previous = self.ctx.matrix();
+        self.ctx.translate(
+            (center.x * (1. - scale)) as f64,
+            (center.y * (1. - scale)) as f64,
+        );
+        self.ctx.scale(scale as f64, scale as f64);
+        paint();
+        self.ctx.set_matrix(previous);
+    }
     pub fn transform(&self, scale: f32, from: Point, to: Point) {
         self.reset();
         self.ctx.translate(

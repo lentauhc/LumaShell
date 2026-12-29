@@ -1,13 +1,14 @@
 use super::*;
+use crate::now_playing::{MUSIC_WIDGET, STYLES};
 impl Ui<'_> {
     pub(super) fn widgets(&self) {
         let s = self.s;
-        if !s.pref.widgets.contains(&true) {
+        if !s.pref.widgets.contains(&true) && !s.pref.music_widget {
             return;
         }
         let area = s.work_area().inset(12.);
         let size = 166.;
-        let mut n = 0;
+        let mut n = 0usize;
         for (i, &on) in s.pref.widgets.iter().enumerate() {
             if !on {
                 continue;
@@ -25,6 +26,25 @@ impl Ui<'_> {
             n += 1;
             self.widget(i, b, true);
             self.region(b, Act::Widget(i));
+        }
+        if s.pref.music_widget {
+            let i = s.pref.music_style.min(STYLES.len() - 1);
+            let (_, _, w, h) = STYLES[i];
+            let k = (area.w / w).min(area.h / h).clamp(0.1, 1.);
+            let (w, h) = (w * k, h * k);
+            let (x, y) = if let Some([x, y]) = s.pref.music_pos {
+                (x * (area.w - w), y * (area.h - h))
+            } else {
+                let below = n.div_ceil(2) as f32 * (size + 15.);
+                if below + h > area.h && area.w >= 2. * (size + 15.) + w {
+                    (2. * (size + 15.), 0.)
+                } else {
+                    (0., below.min(area.h - h))
+                }
+            };
+            let b = area.sub(x, y, w, h);
+            self.region(b, Act::Widget(MUSIC_WIDGET));
+            self.music(b, i, true);
         }
     }
     pub(super) fn widget(&self, i: usize, b: Rect, desktop: bool) {

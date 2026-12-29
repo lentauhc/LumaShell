@@ -435,7 +435,7 @@ impl Workers {
             ui: unsafe { windows::Win32::System::Threading::GetCurrentThreadId() },
         };
         let (send, recv) = mpsc::channel();
-        let (music, stream) = mpsc::channel();
+        let (music, stream) = mpsc::sync_channel(4);
         let out = tx.clone();
         let updates = tx.clone();
         thread::spawn(move || crate::media::run(stream, updates));
@@ -527,6 +527,11 @@ impl Workers {
             };
             for job in recv {
                 let r = match job {
+                    Job::Media(verb @ crate::media::Transport::Read) => {
+                        // A stalled player must not build up a backlog of polling requests.
+                        let _ = music.try_send(verb);
+                        continue;
+                    }
                     Job::Media(verb) => {
                         let _ = music.send(verb);
                         continue;

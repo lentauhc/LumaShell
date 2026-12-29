@@ -16,6 +16,7 @@ mod input;
 #[cfg_attr(target_os = "linux", path = "linux/media.rs")]
 mod media;
 mod model;
+mod now_playing;
 #[cfg_attr(target_os = "linux", path = "linux/paint.rs")]
 mod paint;
 #[cfg_attr(target_os = "linux", path = "linux/platform.rs")]

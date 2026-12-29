@@ -107,7 +107,12 @@ impl State {
                 }
                 Act::Widget(i) if dragged => {
                     let area = self.work_area().inset(12.);
-                    self.pref.widget_pos[i] = Some([
+                    let pos = if i == crate::now_playing::MUSIC_WIDGET {
+                        &mut self.pref.music_pos
+                    } else {
+                        &mut self.pref.widget_pos[i]
+                    };
+                    *pos = Some([
                         ((hit.rect.x + dx - area.x) / (area.w - hit.rect.w).max(1.)).clamp(0., 1.),
                         ((hit.rect.y + dy - area.y) / (area.h - hit.rect.h).max(1.)).clamp(0., 1.),
                     ]);

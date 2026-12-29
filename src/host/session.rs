@@ -1437,7 +1437,8 @@ impl Session {
         let timed = std::mem::replace(&mut h.render, global);
         let icons =
             (h.pending_files || h.pending_icons) && h.last_icons.elapsed().as_millis() >= 45;
-        if !timed && !icons {
+        let media = std::mem::take(&mut h.track_dirty);
+        if !timed && !icons && !media {
             return;
         }
         let s = &h.state;
@@ -1452,11 +1453,20 @@ impl Session {
             h.render = true;
         }
         for v in &mut self.views {
+            if media {
+                v.render |= match v.role {
+                    Desktop => s.pref.music_widget,
+                    Client(Music) => true,
+                    Client(Settings) => s.settings.page == Page::Widgets,
+                    Overlay => s.panel == Panel::Center,
+                    _ => false,
+                };
+            }
             v.render |= match v.role {
                 Top => min || sec && s.pref.seconds || changed,
                 Desktop => {
                     sec && s.pref.widgets[0]
-                        || changed && s.pref.widgets.iter().any(|&b| b)
+                        || changed && (s.pref.widgets.iter().any(|&b| b) || s.pref.music_widget)
                         || icons && h.pending_files && s.pref.show_desktop
                 }
                 Dock => icons && h.pending_icons,

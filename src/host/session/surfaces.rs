@@ -396,7 +396,7 @@ impl Motion {
     }
 }
 #[derive(Clone, Copy, Default, PartialEq)]
-enum Backdrop {
+pub(super) enum Backdrop {
     #[default]
     Opaque,
     Clear,
@@ -404,7 +404,7 @@ enum Backdrop {
 }
 
 impl Backdrop {
-    fn for_client(s: &State) -> Self {
+    pub(super) fn for_client(s: &State) -> Self {
         if !s.pref.style.glass_windows || s.glass().is_none() {
             Self::Opaque
         } else if s.pref.style.finish == 1 {
@@ -414,7 +414,7 @@ impl Backdrop {
         }
     }
 
-    fn apply(self, hwnd: HWND, old: Self) -> bool {
+    pub(super) fn apply(self, hwnd: HWND, old: Self) -> bool {
         // DWM composites the actual windows below us. No screenshots, window
         // enumeration or polling, even if the background is playing video.
         unsafe {
@@ -1112,11 +1112,20 @@ mod tests {
                     SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOMOVE | SWP_SHOWWINDOW,
                 )?;
             }
+            let stripes = std::env::var("LUMA_TEST_VIEW").as_deref() == Ok("frost");
             let sample = |color| -> Result<u32> {
                 patch.begin(1.);
                 patch.rect(r(0., 0., width(b) as f32, height(b) as f32), rgb(color));
+                if stripes && color != 0x00ff00 {
+                    for x in (0..width(b)).step_by(8) {
+                        patch.rect(
+                            r(x as f32 + 4., 0., 4., height(b) as f32),
+                            rgb(color ^ 0xff00ff),
+                        );
+                    }
+                }
                 patch.end()?;
-                for _ in 0..5 {
+                for _ in 0..if stripes { 12 } else { 5 } {
                     DwmFlush()?;
                 }
                 let dc = GetDC(None);

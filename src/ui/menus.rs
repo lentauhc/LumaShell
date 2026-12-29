@@ -1196,7 +1196,7 @@ impl Ui<'_> {
         .enumerate()
         {
             let z = b.sub(b.w - 121. + i as f32 * 37., (b.h - 36.) / 2., 36., 36.);
-            if t.available {
+            if t.supports(action) {
                 let act = Act::Media(action);
                 if self.over(z, act) {
                     c.round(z, 18., p.hover);

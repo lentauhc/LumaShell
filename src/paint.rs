@@ -512,6 +512,23 @@ impl Canvas {
         unsafe { self.target.PopLayer() }
         self.depth.set(self.depth.get() - 1)
     }
+    // The widget picker can itself be inside a moving window or a Mission
+    // Control thumbnail. Compose with that transform, then put it back.
+    pub fn scaled(&self, scale: f32, center: Point, paint: impl FnOnce()) {
+        if scale == 1. {
+            return paint();
+        }
+        let mut previous = Matrix3x2::identity();
+        unsafe {
+            self.target.GetTransform(&mut previous);
+            self.target
+                .SetTransform(&(Matrix3x2::scale_around(scale, scale, center.v()) * previous));
+        }
+        paint();
+        unsafe {
+            self.target.SetTransform(&previous);
+        }
+    }
     pub fn transform(&self, scale: f32, from: Point, to: Point) {
         let mut m = Matrix3x2::scale(scale, scale);
         m.M31 = to.x - from.x * scale;

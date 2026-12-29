@@ -1,6 +1,6 @@
 [package]
 name = "luma-shell"
-version = "2.4.3"
+version = "2.4.4"
 edition = "2024"
 default-run = "luma-shell"
 description = "Luma Shell — a reversible desktop for Windows and Linux"
@@ -32,7 +32,7 @@ libloading = "0.8"
 [target.'cfg(windows)'.dependencies]
 windows-numerics = "0.3.1"
 windows = { version = "0.62.2", features = [
- "Media_Control", "Foundation", "Win32_System_WinRT", "Win32_System_ProcessStatus",
+ "Media_Control", "Storage_Streams", "Foundation", "Win32_System_WinRT", "Win32_System_ProcessStatus",
  "Win32_System_Wmi", "Win32_Devices_Display",
  "Win32_Networking_WinHttp", "Win32_Security_Cryptography",
  "Win32_Foundation", "Win32_Graphics_Direct2D", "Win32_Graphics_Direct2D_Common",

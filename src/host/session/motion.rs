@@ -1,6 +1,7 @@
 //! In-process window animation and the spring shared with the native window
 //! follower. A drag owns one surface, including pauses before mouse-up.
 mod flight;
+mod frost;
 pub(super) mod native;
 use self::Kind::*;
 use super::*;
@@ -29,26 +30,42 @@ struct Layer {
 }
 impl Layer {
     fn new(bounds: RECT, kind: Kind, gpu: bool) -> Result<Self> {
-        let (w, h) = (width(bounds), height(bounds));
-        let dib = if gpu { None } else { Some(Dib::new(w, h)?) };
-        // During entry, a fast second click must not land in the application
-        // underneath. Movement itself uses the client's existing mouse capture.
-        let mut style = WS_EX_TOOLWINDOW
-            | WS_EX_NOACTIVATE
-            | if gpu {
+        Self::window(
+            bounds,
+            kind,
+            if gpu {
                 WS_EX_NOREDIRECTIONBITMAP
             } else {
                 WS_EX_LAYERED
-            };
+            },
+        )
+    }
+    fn window(bounds: RECT, kind: Kind, ex: WINDOW_EX_STYLE) -> Result<Self> {
+        let (w, h) = (width(bounds), height(bounds));
+        let dib = if ex == WS_EX_LAYERED {
+            Some(Dib::new(w, h)?)
+        } else {
+            None
+        };
+        // During entry, a fast second click must not land in the application
+        // underneath. Movement itself uses the client's existing mouse capture.
+        let frosted = ex == WINDOW_EX_STYLE(0);
+        let mut style = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | ex;
         if matches!(kind, Close | Fold) {
             style |= WS_EX_TRANSPARENT;
         }
         let hwnd = unsafe {
             CreateWindowExW(
                 style,
-                PANEL_CLASS,
+                if frosted { CLIENT_CLASS } else { PANEL_CLASS },
                 w!(""),
-                WS_POPUP,
+                if frosted {
+                    // Use the same non-client handling as a Luma client, without
+                    // an app button, a system menu or a second focus target.
+                    WS_POPUP | WS_THICKFRAME
+                } else {
+                    WS_POPUP
+                },
                 bounds.left,
                 bounds.top,
                 w,
@@ -140,6 +157,61 @@ pub(super) fn check_client_transition(
             .min((p[1] >> 16).abs_diff(p[0] >> 16))
     };
     let mut device = Default::default();
+    if std::env::var("LUMA_TEST_VIEW").as_deref() == Ok("frost") {
+        s.pref.plugins[3] = true;
+        s.init_plugins();
+        let clear = pair()?;
+        for theme in [1, 0] {
+            s.pref.theme = theme;
+            s.pref.style.finish = 1;
+            v.paint(s, d, art)?;
+            let _ = pair()?;
+            let before = pair()?;
+            let mut fx = Effect::begin(v, d, s, art, Jelly, &mut device)?;
+            unsafe {
+                SetWindowPos(
+                    fx.layer.hwnd,
+                    Some(HWND_TOPMOST),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                )?;
+            }
+            assert!(fx.render(s, Some(v.rc), true)?);
+            let held = pair()?;
+            let Frames::Elastic(spring, source) = &mut fx.frame else {
+                unreachable!()
+            };
+            spring.render(source, &mut fx.layer, v.rc, (-8., 7.))?;
+            let bent = pair()?;
+            let _ = sample(0x00ff00)?;
+            let green = sample(0x00ff00)?;
+            drop(fx);
+            let _ = sample(0xff0000)?;
+            let after = pair()?;
+            eprintln!(
+                "frost {theme}: clear={clear:x?} before={before:x?} held={held:x?} bent={bent:x?} green={green:x} after={after:x?}"
+            );
+            assert!(
+                diff(clear) > 40 && diff(before) < 15,
+                "test requires DWM acrylic"
+            );
+            assert!(
+                (green >> 8 & 255) > (bent[1] >> 8 & 255) + 10,
+                "acrylic replaced by a flat tint"
+            );
+            for sample in [held, bent, after] {
+                assert!(
+                    diff(sample).abs_diff(diff(before)) < 15,
+                    "lost Frosted during Jelly"
+                );
+            }
+        }
+        s.pref.style.finish = 0;
+        return Ok(());
+    }
     for style in [MotionStyle::Fade, MotionStyle::Glide, MotionStyle::Dust] {
         s.pref.window_motion = style;
         unsafe {
@@ -303,22 +375,42 @@ impl Spring {
         let max = self.margin as f32;
         Some((max * (delta.0 / max).tanh(), max * (delta.1 / max).tanh()))
     }
-    fn render(&self, source: &[u8], layer: &mut Layer, b: RECT, delta: (f32, f32)) -> Result<()> {
-        let (w, h) = (width(b) as usize, height(b) as usize);
+    fn rows(&self, delta: (f32, f32)) -> impl ExactSizeIterator<Item = (usize, usize)> + '_ {
+        let h = self.weights.len();
         let pad = self.margin as usize;
-        let stride = (w + 2 * pad) * 4;
-        let dib = layer.dib.as_mut().ok_or(E_FAIL)?;
-        let target = dib.pixels();
         let len = (h as i32 + (delta.1 * 0.77).round() as i32).max(1) as usize;
-        // Bend each scanline independently. Stretch vertically more at the
-        // free edge, with an inverse map that keeps both ends anchored.
-        for (y, row) in target.chunks_exact_mut(stride).take(len).enumerate() {
+        (0..len).map(move |y| {
             let v = y as f32 / (len - 1).max(1) as f32;
             let (wx, wy) = self.weights[(v * (h - 1) as f32).round() as usize];
             let sy = (y as f32 - (len as f32 - h as f32) * wy)
                 .round()
                 .clamp(0., (h - 1) as f32) as usize;
-            let start = ((pad as f32 + wx * delta.0).round() as usize).min(pad * 2) * 4;
+            let x = ((pad as f32 + wx * delta.0).round() as usize).min(pad * 2);
+            (x, sy)
+        })
+    }
+    fn render(
+        &self,
+        source: &mut ElasticImage,
+        layer: &mut Layer,
+        b: RECT,
+        delta: (f32, f32),
+    ) -> Result<()> {
+        let source = match source {
+            ElasticImage::Glass(surface) => return surface.present(layer.hwnd, self, b, delta),
+            ElasticImage::Pixels(pixels) => pixels,
+        };
+        let w = width(b) as usize;
+        let pad = self.margin as usize;
+        let stride = (w + 2 * pad) * 4;
+        let dib = layer.dib.as_mut().ok_or(E_FAIL)?;
+        let target = dib.pixels();
+        let rows = self.rows(delta);
+        let len = rows.len();
+        // Bend each scanline independently. Stretch vertically more at the
+        // free edge, with an inverse map that keeps both ends anchored.
+        for ((x, sy), row) in rows.zip(target.chunks_exact_mut(stride)) {
+            let start = x * 4;
             row[..start].fill(0);
             row[start..start + 4 * w].copy_from_slice(&source[sy * w * 4..(sy + 1) * w * 4]);
             row[start + w * 4..].fill(0);
@@ -333,9 +425,13 @@ impl Spring {
         )
     }
 }
+enum ElasticImage {
+    Pixels(Vec<u8>),
+    Glass(Box<frost::Frost>),
+}
 enum Frames {
     Flight(Box<Flight>),
-    Elastic(Spring, Vec<u8>),
+    Elastic(Spring, ElasticImage),
 }
 pub(super) struct Effect {
     client: HWND,
@@ -412,8 +508,18 @@ impl Effect {
         let target = dock_target(s, d, app);
         let (frame, mut layer) = if kind == Jelly {
             let margin = ((58. * v.scale) as i32).clamp(12, 112).min(h / 3);
-            let layer = Layer::new(at(0, 0, w + margin * 2, h + margin * 2), kind, false)?;
-            let source = flight::software_snapshot(v, d, s, art)?;
+            let bounds = at(b.left - margin, b.top, w + margin * 2, h + margin * 2);
+            let pixels = flight::software_snapshot(v, d, s, art)?;
+            let (layer, source) = if let glass @ Backdrop::Frosted(_) = Backdrop::for_client(s) {
+                let layer = Layer::window(bounds, kind, WINDOW_EX_STYLE(0))?;
+                let surface = frost::Frost::new(layer.hwnd, bounds, glass, b, &pixels)?;
+                (layer, ElasticImage::Glass(Box::new(surface)))
+            } else {
+                (
+                    Layer::new(bounds, kind, false)?,
+                    ElasticImage::Pixels(pixels),
+                )
+            };
             (Frames::Elastic(Spring::new(b, s, margin), source), layer)
         } else {
             let (flight, layer) = Flight::new(v, d, s, art, kind, target, device)?;

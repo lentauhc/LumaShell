@@ -386,8 +386,18 @@ impl Host {
                     self.render |= s.win(Settings).is_some();
                 }
                 Reply::Track(track) => {
-                    self.render |= s.track != track;
-                    s.track = track;
+                    if s.track != track {
+                        s.track = track;
+                        for v in &mut self.views {
+                            v.dirty |= match v.role {
+                                Desktop => s.pref.music_widget,
+                                Client(Music) | Windowed => true,
+                                Client(Settings) => s.settings.page == Page::Widgets,
+                                Overlay => s.panel == Panel::Center,
+                                _ => false,
+                            };
+                        }
+                    }
                 }
                 Reply::FileResult(ok) => {
                     s.refresh_files();
@@ -521,7 +531,7 @@ impl Host {
                 if s.win(Monitor).is_some_and(|w| !w.minimized) {
                     s.system.sample();
                 }
-                if s.panel == Panel::Center || s.active() == Some(Music) {
+                if s.watch_music() {
                     s.effects
                         .push(Effect::Job(Job::Media(crate::media::Transport::Read)));
                 }
@@ -536,6 +546,8 @@ impl Host {
             if s.status.dark != status.dark {
                 self.desktop_dirty = true;
             }
+            self.desktop_dirty |= s.pref.music_widget
+                && (s.status.sound != status.sound || s.status.muted != status.muted);
             s.status = status;
             self.render = true;
         }

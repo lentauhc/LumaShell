@@ -548,12 +548,19 @@ impl State {
             Toggle::AnimateApps => &mut f.animate_apps,
             Toggle::Edge => &mut f.edge_bars,
             Toggle::Global => &mut f.hotkeys,
+            Toggle::MusicWidget => &mut f.music_widget,
             Toggle::Widget(i) => &mut f.widgets[i],
         };
         *value = !*value;
+        if v == Toggle::MusicWidget && self.pref.music_widget {
+            self.effects
+                .push(Effect::Job(Job::Media(crate::media::Transport::Read)));
+        }
         if matches!(
             v,
             Toggle::Labels
+                | Toggle::MusicWidget
+                | Toggle::Widget(_)
                 | Toggle::LabelPlate
                 | Toggle::GlassWidgets
                 | Toggle::GlassIcons
@@ -640,6 +647,17 @@ impl State {
                 self.status.muted = false;
                 self.status.sound = v;
                 self.effects.push(Effect::Sound(Some(v), false));
+                return;
+            }
+            Slide::Seek(item) => {
+                let seconds = (v as f64 * self.track.duration as f64).round() as u64;
+                if self.track.target(item, seconds).is_some() {
+                    self.effects
+                        .push(Effect::Job(Job::Media(crate::media::Transport::Seek {
+                            item,
+                            seconds,
+                        })));
+                }
                 return;
             }
             Slide::Scale => &mut self.pref.scale,
@@ -794,10 +812,20 @@ impl State {
                 0 => self.launch_app(Clock),
                 1 => self.launch_app(Calendar),
                 2 => self.launch_app(Reminders),
+                crate::now_playing::MUSIC_WIDGET => self.launch_app(Music),
                 _ => self.page(Page::Power),
             },
+            Act::MusicStyle(i) => {
+                if i < crate::now_playing::STYLES.len() {
+                    self.pref.music_style = i;
+                    self.effects.push(Effect::DesktopChanged);
+                    self.mark();
+                }
+            }
             Act::ResetWidgets => {
                 self.pref.widget_pos = [None; 4];
+                self.pref.music_pos = None;
+                self.effects.push(Effect::DesktopChanged);
                 self.mark();
             }
             Act::App(a) => {

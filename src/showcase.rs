@@ -158,6 +158,7 @@ pub fn render(dir: &Path, all: bool) -> Output {
     s.work.editor.focus = None;
     s.show_panel(Panel::Center, Rect::default());
     snapshot("Widgets", dir, &mut s, &c, &art)?;
+    music_preview(dir, &c, &art)?;
     s.pref.widgets = [false; 4];
     s.dismiss();
     s.pointer = pt(720., 1000.);
@@ -284,4 +285,55 @@ pub fn render(dir: &Path, all: bool) -> Output {
     s.show_panel(Panel::Launchpad, Rect::default());
     snapshot("small-apps", dir, &mut s, &c, &art)?;
     Ok(())
+}
+fn music_preview(dir: &Path, c: &Canvas, art: &Art) -> Output {
+    use crate::{
+        assets::Pixels,
+        now_playing::{Cover, Track},
+    };
+    let mut s = fixture();
+    // Original landscape for the offline UI sample. No system media access.
+    let cover = Pixels::generate(256, 256, |x, y| {
+        let x = x as f32 / 255.;
+        let y = y as f32 / 255.;
+        let mut color = rgb(0x5030a3).mix(rgb(0xff796c), (y * 2.).min(1.));
+        if (x - 0.64).hypot(y - 0.4) < 0.2 {
+            color = rgb(0xffdf9d);
+        }
+        for (j, pigment) in [0xc85270, 0x843365, 0x41235b, 0x231740]
+            .into_iter()
+            .enumerate()
+        {
+            let v = j as f32;
+            if y > 0.49
+                + v * 0.105
+                + 0.074 * (x * 6. + v * 2.).sin()
+                + 0.04 * (x * 13. - v * 2.).cos()
+            {
+                color = rgb(pigment);
+            }
+        }
+        let [b, g, r, _] = color.0.to_le_bytes();
+        [b, g, r, 255]
+    });
+    s.track = Track {
+        title: "Afterglow".into(),
+        can_toggle: true,
+        can_previous: true,
+        can_next: true,
+        artist: "Luma Studio".into(),
+        available: true,
+        playing: true,
+        elapsed: 83,
+        duration: 256,
+        seekable: true,
+        cover: Some(Cover(std::sync::Arc::new(cover))),
+        ..Default::default()
+    };
+    c.begin(1.);
+    ui::music_gallery(&s, c, art);
+    c.end()?;
+    c.save(&dir.join("MusicWidgets.png"))?;
+    s.page(Page::Widgets);
+    snapshot("MusicSettings", dir, &mut s, c, art)
 }

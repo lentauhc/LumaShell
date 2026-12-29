@@ -232,6 +232,7 @@ pub enum Toggle {
     AnimateApps,
     Edge,
     Global,
+    MusicWidget,
     Widget(usize),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -252,6 +253,7 @@ pub enum Slide {
     Glass,
     Brightness(Option<usize>),
     Volume,
+    Seek(u64),
     Scale,
 }
 impl Slide {
@@ -275,6 +277,7 @@ impl Slide {
             | Self::DockTint
             | Self::BarShade
             | Self::Glass
+            | Self::Seek(_)
             | Self::Volume => x,
         }
     }
@@ -358,6 +361,7 @@ pub enum Act {
     Dismiss,
     Scroll(Scroll),
     Widget(usize),
+    MusicStyle(usize),
     ResetWidgets,
     Panel(Panel),
     Bar(Menu),
@@ -795,6 +799,13 @@ impl State {
     }
     pub fn t<'a>(&self, ru: &'a str, eng: &'a str) -> &'a str {
         tr(self.en(), ru, eng)
+    }
+    pub fn watch_music(&self) -> bool {
+        self.pref.music_widget
+            || self.panel == Panel::Center
+            || self.win(Music).is_some_and(|w| !w.minimized)
+            || self.settings.page == Page::Widgets
+                && self.win(Settings).is_some_and(|w| !w.minimized)
     }
     pub fn dark(&self) -> bool {
         self.pref.theme == 1 || self.pref.theme == 2 && self.status.dark

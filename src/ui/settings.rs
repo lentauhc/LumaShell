@@ -1415,6 +1415,44 @@ impl Rows<'_, '_> {
                 );
             }
             Page::Widgets => {
+                self.toggles(&[(
+                    t("Музыка на рабочем столе", "Music on desktop"),
+                    Toggle::MusicWidget,
+                    f.music_widget,
+                )]);
+                self.section(t("Стиль плеера", "Player style"));
+                let cell = (self.w - 12.) * 0.5;
+                for (i, &(ru, en, w, h)) in crate::now_playing::STYLES.iter().enumerate() {
+                    let z = r(
+                        self.x + (i % 2) as f32 * (cell + 12.),
+                        self.y + (i / 2) as f32 * 151.,
+                        cell,
+                        139.,
+                    );
+                    if z.intersect(u.clip.get()).h <= 0. {
+                        continue;
+                    }
+                    let act = Act::MusicStyle(i);
+                    let selected = f.music_style == i;
+                    u.card(z);
+                    let stage = z.inset(4.).row(0., 99.);
+                    c.cover(&u.art.wall, stage, 10., 1.);
+                    let scale = ((stage.w - 18.) / w).min((stage.h - 12.) / h);
+                    u.music(stage.centered(w * scale, h * scale), i, false);
+                    c.strong(t(ru, en), z.sub(13., 103., z.w - 50., 35.), 13., p.ink);
+                    if selected {
+                        c.rim(z.inset(1.), 12., p.tint, 2.);
+                        let check = z.sub(z.w - 33., 110., 19., 19.);
+                        c.round(check, 10., p.tint);
+                        c.sym("\u{e73e}", check, 11., WHITE);
+                    } else if u.over(z, act) {
+                        c.rim(z.inset(1.), 12., p.tint.a(0.6), 1.5);
+                    }
+                    u.region(z, act);
+                }
+                self.y += 151. * crate::now_playing::STYLES.len().div_ceil(2) as f32;
+                self.note(t("Включите музыку в плеере или браузере. Обложка и перемотка доступны, если их поддерживает плеер.","Start playback in an app or browser. Artwork and seeking depend on the player."));
+                self.section(t("Другие виджеты", "Other widgets"));
                 let width = self.w;
                 let step = ((width - 18.) * 0.5).min(290.);
                 for (i, label) in [

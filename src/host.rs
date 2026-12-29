@@ -315,6 +315,7 @@ struct Host {
     high: Option<u16>,
     last_status: Instant,
     last_tick: Instant,
+    track_dirty: bool,
     last_blink: bool,
     pending_files: bool,
     pending_icons: bool,
@@ -370,6 +371,7 @@ impl Host {
             high: None,
             last_status: start,
             last_tick: start,
+            track_dirty: false,
             last_blink: false,
             pending_files: false,
             pending_icons: false,
@@ -528,8 +530,11 @@ impl Host {
                     self.render |= s.win(Settings).is_some();
                 }
                 Reply::Track(t) => {
-                    self.render |= s.track != t;
-                    s.track = t;
+                    if s.track != t {
+                        self.track_dirty |= s.shell;
+                        self.render |= !s.shell;
+                        s.track = t;
+                    }
                 }
                 Reply::Pins(answer) => {
                     self.render |= s.pins_reply(answer);
@@ -781,10 +786,7 @@ impl Host {
             {
                 self.render = true;
             }
-            if self.active
-                && s.time.s != t.s
-                && (s.panel == Panel::Center || s.active() == Some(Music))
-            {
+            if (self.active || s.shell) && s.time.s != t.s && s.watch_music() {
                 s.effects
                     .push(Effect::Job(Job::Media(crate::media::Transport::Read)));
             }
@@ -926,8 +928,7 @@ impl Host {
             || s.pref.widgets[0]
             || s.win(Clock).is_some_and(|w| !w.minimized)
             || s.work.timer.since.is_some()
-            || s.panel == Panel::Center
-            || s.active() == Some(Music)
+            || s.watch_music()
             || s.active() == Some(Monitor);
         let status_ms: u32 = if self.active { 3000 } else { 12000 };
         let status_due =

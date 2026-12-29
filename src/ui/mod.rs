@@ -10,6 +10,8 @@ mod launcher;
 mod liquid;
 use liquid::Surface;
 mod menus;
+mod music;
+pub use music::music_gallery;
 mod settings;
 mod widgets;
 mod windows;

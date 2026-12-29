@@ -155,6 +155,10 @@ pub struct PhotoBackup {
 
 #[cfg(windows)]
 fn decode_wallpaper(bytes: &[u8]) -> Result<Pixels> {
+    decode_bytes(bytes, 5120)
+}
+#[cfg(windows)]
+pub fn decode_bytes(bytes: &[u8], max_side: u32) -> Result<Pixels> {
     unsafe {
         let fac: IWICImagingFactory =
             CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
@@ -162,7 +166,7 @@ fn decode_wallpaper(bytes: &[u8]) -> Result<Pixels> {
             windows::Win32::UI::Shell::SHCreateMemStream(Some(bytes)).ok_or(E_INVALIDARG)?;
         let decoder =
             fac.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)?;
-        decode_photo(&fac, &decoder, 5120)
+        decode_photo(&fac, &decoder, max_side)
     }
 }
 
@@ -415,6 +419,7 @@ pub struct Art {
     pub wall: Bitmap,
     pub frost: Bitmap,
     pub lens: std::cell::OnceCell<Bitmap>,
+    pub cover: std::cell::RefCell<Option<(crate::now_playing::Cover, Bitmap)>>,
     pub samples: Vec<Bitmap>,
     pub logo: Bitmap,
     icons: [std::cell::OnceCell<Bitmap>; 23],
@@ -480,6 +485,7 @@ impl Art {
             icons,
             extra: Default::default(),
             lens: Default::default(),
+            cover: Default::default(),
             photo: None,
             wall_id: 0,
         };
@@ -518,6 +524,7 @@ impl Art {
             samples: Vec::new(),
             extra: Default::default(),
             lens: Default::default(),
+            cover: Default::default(),
             photo: None,
             wall_id: self.wall_id,
         })

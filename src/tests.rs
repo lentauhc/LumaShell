@@ -831,6 +831,90 @@ fn render_all_settings_and_overlay_panels_at_minimum_size() {
 }
 
 #[test]
+fn desktop_music_styles_controls_and_positions() {
+    use crate::now_playing::{Cover, MUSIC_WIDGET, STYLES, Transport};
+    let q = Surface::new(1200, 820);
+    let mut s = fixture();
+    s.resize(1200, 820);
+    let body = Act::Widget(MUSIC_WIDGET);
+    s.page(Page::Widgets);
+    q.render(&mut s);
+    assert!(!s.pref.music_widget);
+    assert!(!s.hits.iter().any(|h| matches!(h.act, Act::Media(_))));
+    q.click(&mut s, Act::Toggle(Toggle::MusicWidget));
+    q.click(&mut s, Act::MusicStyle(1));
+    assert!(s.pref.music_widget && s.pref.music_style == 1);
+    q.click(&mut s, Act::Close(Settings));
+    assert!(!s.hits.iter().any(|h| matches!(h.act, Act::Media(_))));
+    s.track.available = true;
+    s.track.can_previous = true;
+    s.track.can_next = true;
+    s.track.can_toggle = true;
+    s.track.title = "A long song title ".repeat(25);
+    s.track.artist = "Длинное имя исполнителя ".repeat(10);
+    s.track.timeline(60, 240, 1, true);
+    s.track.item = 75;
+    s.track.cover = Some(Cover(std::sync::Arc::new(crate::assets::Pixels::generate(
+        80,
+        96,
+        |_, _| [52, 132, 42, 255],
+    ))));
+    let widget = |s: &State| s.hits.iter().find(|h| h.act == body).unwrap().rect;
+    for i in 0..STYLES.len() {
+        s.dispatch(Act::MusicStyle(i), Rect::default());
+        q.render(&mut s);
+        let b = widget(&s);
+        assert_eq!(b.intersect(s.work_area()), b);
+        let toggle = Act::Media(Transport::Toggle);
+        s.effects.clear();
+        q.click(&mut s, toggle);
+        assert!(
+            s.effects
+                .iter()
+                .any(|a| matches!(a, Effect::Job(Job::Media(Transport::Toggle))))
+        );
+        let controls = |act| {
+            s.hits
+                .iter()
+                .any(|h| h.act == act && s.hit(h.rect.mid()).act == act)
+        };
+        assert_eq!(controls(Act::Media(Transport::Next)), !matches!(i, 1 | 4));
+        assert_eq!(controls(Act::Slide(Slide::Seek(75))), !matches!(i, 1 | 4));
+        assert_eq!(controls(Act::Slide(Slide::Volume)), i == 3);
+    }
+    q.click(&mut s, Act::Slide(Slide::Seek(75)));
+    assert!(s.effects.iter().any(|a| matches!(
+        a,
+        Effect::Job(Job::Media(Transport::Seek { seconds: 120, .. }))
+    )));
+    s.track.can_next = false;
+    q.render(&mut s);
+    assert!(!s.hits.iter().any(|h| h.act == Act::Media(Transport::Next)));
+    let p = widget(&s).sub(10., 10., 34., 34.).mid();
+    s.down(p, &q.c, false);
+    s.move_pointer(pt(1400., 900.), &q.c);
+    s.up(pt(1400., 900.));
+    assert_eq!(s.pref.music_pos, Some([1., 1.]));
+    let data = serde_json::to_string(&s.pref).unwrap();
+    assert!(!data.contains("song title"));
+    s.pref = serde_json::from_str(&data).unwrap();
+    assert_eq!(s.pref.music_style, STYLES.len() - 1);
+    assert!(s.pref.music_widget);
+    s.track = Default::default();
+    q.render(&mut s);
+    assert!(q.art.cover.borrow().is_none());
+    assert!(
+        !s.hits
+            .iter()
+            .any(|h| matches!(h.act, Act::Slide(Slide::Seek(_))))
+    );
+    s.dispatch(Act::ResetWidgets, Rect::default());
+    assert_eq!(s.pref.music_pos, None);
+    s.toggle(Toggle::MusicWidget);
+    q.render(&mut s);
+    assert!(!s.hits.iter().any(|h| h.act == body));
+}
+#[test]
 fn widgets_drag_relative_to_work_area_and_restore() {
     let q = Surface::new(1610, 1046);
     let mut s = fixture();
@@ -1354,11 +1438,15 @@ fn every_slider_commits_only_on_release_and_escape_discards_preview() {
         Slide::Zoom,
         Slide::Brightness(None),
         Slide::Volume,
+        Slide::Seek(123),
         Slide::Input(crate::settings_db::InputSetting::Pointer),
     ] {
         let mut s = fixture();
         s.shell = true;
         s.open_win(Settings);
+        s.track.item = 123;
+        s.track.duration = 186;
+        s.track.seekable = true;
         s.hits = vec![Hit {
             rect: r(10., 10., 200., 32.),
             act: Act::Slide(sl),
@@ -1411,6 +1499,13 @@ fn every_slider_commits_only_on_release_and_escape_discards_preview() {
                 assert!(s.brightness.average().is_none() && s.effects.is_empty())
             }
             Slide::Volume => assert!(matches!(&s.effects[..], [Effect::Sound(Some(1.), false)])),
+            Slide::Seek(_) => assert!(matches!(
+                &s.effects[..],
+                [Effect::Job(Job::Media(crate::media::Transport::Seek {
+                    item: 123,
+                    seconds: 186
+                }))]
+            )),
             Slide::Input(k) => assert_eq!(s.input.get(k), Some(k.range().1)),
         }
     }

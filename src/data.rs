@@ -391,6 +391,10 @@ pub struct Prefs {
     pub hidden_files: bool,
     pub widgets: [bool; 4],
     pub widget_pos: [Option<[f32; 2]>; 4],
+    // Separate from the four fixed-size widgets so older JSON arrays remain valid.
+    pub music_widget: bool,
+    pub music_style: usize,
+    pub music_pos: Option<[f32; 2]>,
     pub edge_bars: bool,
     pub hotkeys: bool,
     pub use_animations: bool,
@@ -461,6 +465,9 @@ impl Default for Prefs {
             hidden_files: false,
             widgets: [false; 4],
             widget_pos: [None; 4],
+            music_widget: false,
+            music_style: 0,
+            music_pos: None,
             edge_bars: false,
             hotkeys: false,
             use_animations: true,
@@ -519,7 +526,13 @@ impl Prefs {
         pref.click_level = pref.click_level.min(2);
         pref.dock
             .retain(|p| !matches!(p, Pin::Local(Downloads | Trash)));
-        for point in pref.widget_pos.iter_mut().flatten() {
+        pref.music_style = pref.music_style.min(crate::now_playing::STYLES.len() - 1);
+        for point in pref
+            .widget_pos
+            .iter_mut()
+            .flatten()
+            .chain(&mut pref.music_pos)
+        {
             point[0] = point[0].clamp(0., 1.);
             point[1] = point[1].clamp(0., 1.);
         }
