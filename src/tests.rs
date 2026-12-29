@@ -357,10 +357,14 @@ fn preferences_round_trip_and_look_reset() {
     f.theme = 1;
     f.english = true;
     f.hotkeys = true;
+    f.animate_apps = false;
+    f.window_motion = crate::transition::Style::Dust;
     f.pinned_dirs.push(PathBuf::from(r"C:\Пример"));
     f.save(&file).unwrap();
     let mut other = Prefs::load(&file).unwrap();
     assert_eq!(other.theme, 1);
+    assert!(!other.animate_apps);
+    assert_eq!(other.window_motion, crate::transition::Style::Dust);
     assert_eq!(f.notes[0].text, other.notes[0].text);
     other.side = 230;
     other.accent = 999;
@@ -991,6 +995,131 @@ fn keyboard_navigation_respects_frontmost_panel() {
 }
 
 #[test]
+fn portable_task_context_menu_pin_survives_restart_and_catalog_reload() {
+    let mut s = fixture();
+    s.resize(1024, 768);
+    s.shell = true;
+    s.demo = false;
+    s.pref.motion = false;
+    s.pref.dock = vec![Pin::Local(Finder), Pin::Local(Apps), Pin::Local(Settings)];
+    s.pref.sync_pins = true;
+    s.pref.recent = true;
+    s.pref.english = true;
+    let file = if cfg!(windows) {
+        r"C:\Portable Apps\Чат\PortableChat.exe"
+    } else {
+        "/opt/Portable Apps/Чат/PortableChat"
+    };
+    let t = platform::Task {
+        title: "PortableChat (2049)".into(),
+        app_id: String::new(),
+        file: file.into(),
+        hwnd: 56789,
+        pid: 4433,
+        minimized: false,
+    };
+    s.tasks = vec![t.clone()];
+    s.external = Some(t.hwnd);
+    let icon = Icon::Task(t.hwnd);
+    let surface = Surface::new(1024, 768);
+    surface.render(&mut s);
+    let p = s
+        .dock_items
+        .iter()
+        .find(|p| p.0 == icon)
+        .expect("unlisted task")
+        .1
+        .mid();
+    s.context(p);
+    surface.render(&mut s);
+    assert_eq!(s.panel, Panel::Menu(Menu::Dock));
+    assert!(s.hits.iter().any(|hit| hit.act == Act::Pin(icon)));
+    surface.click(&mut s, Act::Pin(icon));
+    let pin = Pin::Windows(file.into());
+    let link = s.icon_for(&pin).expect("missing direct link");
+    assert!(s.pinned(link));
+    assert_eq!(s.title(link), "PortableChat");
+    assert!(s.dock().contains(&link) && !s.dock().contains(&icon));
+    #[cfg(windows)]
+    assert!(s.effects.iter().any(|e|matches!(e,Effect::Job(Job::Pins(platform::pins::Request::Taskbar{target,pin:true})) if target==file)));
+    let profile = serde_json::to_string(&s.pref).unwrap();
+    assert!(!profile.contains(&t.title));
+    let mut loaded = State::new(serde_json::from_str(&profile).unwrap(), s.time, false);
+    loaded.shell = true;
+    for _ in 0..2 {
+        loaded.set_catalog(Vec::new());
+        let link = loaded.icon_for(&pin).unwrap();
+        assert!(loaded.dock().contains(&link));
+        loaded.dispatch(Act::Dock(link), Rect::default());
+        #[cfg(windows)]
+        assert!(matches!(loaded.effects.pop(),Some(Effect::Launch(target)) if target==file));
+        #[cfg(target_os = "linux")]
+        assert!(matches!(loaded.effects.pop(),Some(Effect::RunPinned(target)) if target==file));
+    }
+    let mut shortcut = Link::from_executable(file).unwrap();
+    shortcut.key = "pinned:chat".into();
+    shortcut.pin_rank = Some(0);
+    loaded.pref.sync_pins = true;
+    loaded.set_catalog(vec![shortcut]);
+    assert_eq!(
+        loaded
+            .pref
+            .dock
+            .iter()
+            .filter(|p| matches!(p, Pin::Windows(_)))
+            .count(),
+        1
+    );
+    assert!(loaded.pinned(Icon::Link(0)));
+    loaded.dispatch(Act::Pin(Icon::Link(0)), Rect::default());
+    assert!(!loaded.pinned(Icon::Link(0)));
+    assert!(!loaded.dock().contains(&Icon::Link(0)));
+}
+
+#[test]
+fn stale_window_id_and_command_text_cannot_create_a_pin() {
+    let mut s = fixture();
+    let before = s.pref.dock.clone();
+    let action = Act::Pin(Icon::Task(321));
+    s.dispatch(action, Rect::default());
+    assert_eq!(s.pref.dock, before);
+    s.tasks = vec![platform::Task {
+        title: "A document".into(),
+        app_id: String::new(),
+        file: "something --unsafe".into(),
+        hwnd: 321,
+        pid: 80,
+        minimized: false,
+    }];
+    s.dispatch(action, Rect::default());
+    assert_eq!(s.pref.dock, before);
+}
+
+#[test]
+fn dock_click_only_minimizes_the_foreground_window() {
+    let mut s = fixture();
+    s.shell = true;
+    let z = Rect::default();
+    let settings = Act::Dock(Icon::Local(Settings));
+    s.dispatch(settings, z);
+    assert_eq!(s.active(), Some(Settings));
+    s.dispatch(settings, z);
+    assert!(s.win(Settings).unwrap().minimized);
+    assert_ne!(s.request_focus, Some(Settings));
+    s.dispatch(settings, z);
+    assert!(!s.win(Settings).unwrap().minimized);
+    s.dispatch(Act::Launch(Icon::Local(Settings)), z);
+    assert_eq!(s.active(), Some(Settings));
+    s.open_win(Finder);
+    s.dispatch(settings, z);
+    assert_eq!(s.active(), Some(Settings));
+    s.external = Some(321);
+    s.dispatch(settings, z);
+    assert!(!s.win(Settings).unwrap().minimized);
+    assert_eq!(s.request_focus, Some(Settings));
+}
+
+#[test]
 fn pinned_windows_program_activates_existing_task() {
     let mut s = fixture();
     s.programs.push(Link {
@@ -1021,6 +1150,26 @@ fn pinned_windows_program_activates_existing_task() {
     assert!(s.running(icon));
     s.dispatch(Act::Dock(icon), z);
     assert!(matches!(s.effects.pop(),Some(Effect::Focus(task)) if task.hwnd==123));
+    s.external = Some(456);
+    s.tasks[0].minimized = false;
+    let mut second = s.tasks[0].clone();
+    second.hwnd = 456;
+    s.tasks.push(second);
+    s.dispatch(Act::Dock(icon), z);
+    assert!(
+        matches!(s.effects.pop(),Some(Effect::Manage(task, WindowCommand::Minimize)) if task.hwnd==456)
+    );
+    s.dispatch(Act::Dock(Icon::Task(123)), z);
+    assert!(
+        matches!(s.effects.pop(),Some(Effect::Manage(task, WindowCommand::Minimize)) if task.hwnd==456)
+    );
+    s.dispatch(Act::Dock(Icon::Task(456)), z);
+    assert!(
+        matches!(s.effects.pop(),Some(Effect::Manage(task, WindowCommand::Minimize)) if task.hwnd==456)
+    );
+    s.external = None;
+    s.dispatch(Act::Dock(Icon::Task(456)), z);
+    assert!(matches!(s.effects.pop(),Some(Effect::Focus(task)) if task.hwnd==456));
     s.tasks.clear();
     s.dispatch(Act::Dock(icon), z);
     assert!(matches!(s.effects.pop(),Some(Effect::Launch(t)) if t=="shell:Editor"));
@@ -1293,6 +1442,8 @@ fn glass_is_optional_reversible_and_independent() {
     let legacy: Prefs =
         serde_json::from_str(r#"{"glass":0.52,"plugins":[true,true,false,false,true]}"#).unwrap();
     assert!(!legacy.style.enabled);
+    assert_eq!(legacy.window_motion, crate::transition::Style::Glide);
+    assert!(legacy.animate_apps);
     assert_eq!(legacy.plugins, [true, true, false, false, true]);
     assert_eq!(legacy.glass, 0.52);
     s.pref.style.enabled = true;

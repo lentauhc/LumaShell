@@ -1,6 +1,8 @@
 //! One live image per drag. Windows still owns the actual move loop, input
 //! and snapping. Only the temporary presentation is driven by this module.
 pub(in crate::host::session) mod opacity;
+mod transitions;
+pub(in crate::host::session) use transitions::{External, notice};
 #[cfg(test)]
 mod visual;
 mod worker;

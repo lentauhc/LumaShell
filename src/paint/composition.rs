@@ -130,4 +130,10 @@ impl Composition {
     pub(super) fn present(&self) -> Result<()> {
         unsafe { self.swap.Present(0, DXGI_PRESENT(0)).ok() }
     }
+    #[cfg(test)]
+    pub(super) fn shown(&self) -> Option<(u32, u32)> {
+        let mut stats = DXGI_FRAME_STATISTICS::default();
+        unsafe { self.swap.GetFrameStatistics(&mut stats).ok()? };
+        Some((stats.PresentCount, stats.PresentRefreshCount))
+    }
 }

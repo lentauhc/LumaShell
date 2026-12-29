@@ -192,6 +192,32 @@ impl Motion {
     }
 }
 
+struct Dispersal {
+    dust: crate::transition::Dust,
+    output: cairo::ImageSurface,
+}
+impl Dispersal {
+    fn new(w: i32, h: i32) -> Option<Self> {
+        if w < 1 || h < 1 || w as i64 * h as i64 > 13_000_000 {
+            return None;
+        }
+        let output = cairo::ImageSurface::create(cairo::Format::ARgb32, w, h).ok()?;
+        Some(Self {
+            dust: crate::transition::Dust::fine(w as u32, h as u32),
+            output,
+        })
+    }
+    fn render(&mut self, src: &cairo::ImageSurface, phase: f32) -> Option<()> {
+        let stride = self.output.stride() as usize;
+        if src.stride() != src.width() * 4 {
+            return None;
+        }
+        let mut dst = self.output.data().ok()?;
+        src.with_data(|pixels| self.dust.paint(pixels, &mut dst, stride, 0, phase))
+            .ok()
+    }
+}
+
 #[derive(Default)]
 pub struct Frame {
     pub surface: Option<cairo::ImageSurface>,
@@ -201,10 +227,27 @@ pub struct Frame {
     pub alpha: f64,
     pub zoom: f64,
     pub bend: (f64, f64),
+    dust: Option<Dispersal>,
 }
 impl Frame {
+    fn disperse(&mut self, phase: f32) -> Option<()> {
+        let src = self.surface.as_ref()?;
+        if self
+            .dust
+            .as_ref()
+            .is_none_or(|d| d.output.width() != src.width() || d.output.height() != src.height())
+        {
+            self.dust = Dispersal::new(src.width(), src.height());
+        }
+        self.dust.as_mut()?.render(src, phase)
+    }
     fn paint(&self, c: &cairo::Context) {
-        let Some(src) = &self.surface else {
+        let Some(src) = self
+            .dust
+            .as_ref()
+            .map(|d| &d.output)
+            .or(self.surface.as_ref())
+        else {
             return;
         };
         let _ = c.save();
@@ -642,22 +685,31 @@ impl View {
         let mut alpha = 1.;
         let mut bend = (0., 0.);
         let mut active = false;
-        if s.pref.motion && s.plugins.active(2) && s.pref.use_animations {
-            let duration = s.duration().max(0.1);
-            if let Some(exit) = &s.leaving
-                && exit.win.app == a
-            {
-                let t = exit.at.elapsed().as_secs_f32() / if exit.fold { 0.285 } else { 0.14 };
-                let progress = s.plugins.sample(2, if exit.fold { 2 } else { 1 }, t) as f64;
-                alpha = 1. - progress;
-                zoom = 1. - progress * (if exit.fold { 0.72 } else { 0.07 });
-                active = t < 1.;
-            } else if let Some(win) = s.win(a) {
-                let t = win.start.elapsed().as_secs_f32() / duration;
-                if t < 1. {
-                    zoom = 0.89 + 0.11 * s.plugins.sample(2, 0, t) as f64;
-                    alpha = s.plugins.sample(2, 3, t) as f64;
-                    active = true;
+        let mut dust = None;
+        let exit = s.leaving.as_ref().filter(|exit| exit.win.app == a);
+        if s.transitions()
+            && let Some(start) = exit.map(|v| v.at).or_else(|| s.win(a).map(|w| w.start))
+        {
+            use crate::transition::{Style, smooth};
+            let fold = exit.is_some_and(|v| v.fold);
+            let style = s.pref.window_motion;
+            let t =
+                start.elapsed().as_secs_f32() / style.seconds(s.duration(), fold, exit.is_none());
+            if t < 1. {
+                active = true;
+                let phase = if exit.is_some() { t } else { 1. - t };
+                match style {
+                    Style::Glide if exit.is_some() => {
+                        let progress = s.plugins.sample(2, if fold { 2 } else { 1 }, t) as f64;
+                        alpha = 1. - progress;
+                        zoom = 1. - progress * (if fold { 0.72 } else { 0.07 });
+                    }
+                    Style::Glide => {
+                        zoom = 0.89 + 0.11 * s.plugins.sample(2, 0, t) as f64;
+                        alpha = s.plugins.sample(2, 3, t) as f64;
+                    }
+                    Style::Fade => alpha = 1. - smooth(phase) as f64,
+                    Style::Dust => dust = Some(phase),
                 }
             }
         }
@@ -673,12 +725,28 @@ impl View {
         }
         if active || self.transition {
             let mut frame = self.frame.borrow_mut();
+            if let Some(phase) = dust {
+                if frame.disperse(phase).is_none() {
+                    frame.dust = None;
+                    alpha = 1. - crate::transition::smooth(phase) as f64;
+                }
+            } else {
+                frame.dust = None;
+            }
             frame.zoom = zoom;
             frame.alpha = alpha.clamp(0., 1.);
             frame.bend = bend;
             self.win.queue_draw();
         }
         self.transition = active;
+    }
+    pub fn stop_transition(&mut self) {
+        self.transition = false;
+        let mut frame = self.frame.borrow_mut();
+        frame.dust = None;
+        frame.alpha = 1.;
+        frame.zoom = 1.;
+        frame.bend = (0., 0.);
     }
     pub fn show(&mut self, on: bool) {
         if self.visible == on {
@@ -707,5 +775,55 @@ impl Drop for View {
         unsafe {
             self.win.destroy();
         }
+    }
+}
+
+#[cfg(test)]
+mod motion_tests {
+    use super::*;
+    #[test]
+    fn cairo_dust_keeps_source_and_premultiplied_alpha() {
+        let (w, h) = (165, 111);
+        let mut source = cairo::ImageSurface::create(cairo::Format::ARgb32, w, h).unwrap();
+        let pixels = [20u8, 40, 80, 103].repeat((w * h) as usize);
+        source.data().unwrap().copy_from_slice(&pixels);
+        let mut f = Frame {
+            surface: Some(source.clone()),
+            scale: 1,
+            size: (w, h),
+            alpha: 1.,
+            zoom: 1.,
+            ..Default::default()
+        };
+        let output = cairo::ImageSurface::create(cairo::Format::ARgb32, w, h).unwrap();
+        let c = cairo::Context::new(&output).unwrap();
+        for phase in [0., 0.52, 1., 0.] {
+            f.disperse(phase).unwrap();
+            f.paint(&c);
+            output
+                .with_data(|out| {
+                    if phase == 0. {
+                        assert!(out == pixels);
+                    } else if phase == 1. {
+                        assert!(out.iter().all(|&v| v == 0));
+                    } else {
+                        assert!(out.contains(&103) && out.contains(&0));
+                        assert!(
+                            out.as_chunks::<4>()
+                                .0
+                                .iter()
+                                .all(|p| p[..3].iter().all(|&v| v <= p[3]))
+                        );
+                    }
+                })
+                .unwrap();
+        }
+        f.dust = None;
+        f.alpha = 0.5;
+        f.paint(&c);
+        output
+            .with_data(|out| assert!((50..=53).contains(&out[3])))
+            .unwrap();
+        source.with_data(|buf| assert!(buf == pixels)).unwrap();
     }
 }

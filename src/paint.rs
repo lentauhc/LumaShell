@@ -1,9 +1,11 @@
 //! Direct2D and DirectWrite. Device resources live on the UI thread, and can all
 //! be recreated from CPU assets after a display switch or D2DERR_RECREATE_TARGET.
 mod composition;
+mod sprites;
 use crate::geom::*;
 use composition::Composition;
 pub use composition::LauncherDevice;
+pub(crate) use sprites::Sprites;
 use std::{
     cell::RefCell,
     collections::HashMap,
@@ -172,6 +174,29 @@ impl Canvas {
     }
     pub fn composed(&self) -> bool {
         self.composition.is_some()
+    }
+    /// Render the client directly into a bitmap on the animation device.
+    /// No GPU readback or extra full-size WIC surface on the normal path.
+    pub fn image_target(&self, w: u32, h: u32) -> Result<Self> {
+        let target = unsafe {
+            self.target.CreateCompatibleRenderTarget(
+                None,
+                Some(&D2D_SIZE_U {
+                    width: w,
+                    height: h,
+                }),
+                Some(&format(D2D1_ALPHA_MODE_PREMULTIPLIED)),
+                D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE,
+            )?
+        };
+        Self::with_target(self.fac.clone(), target.cast()?, None, None, None)
+    }
+    pub fn image(&self) -> Result<Bitmap> {
+        unsafe { self.target.cast::<ID2D1BitmapRenderTarget>()?.GetBitmap() }
+    }
+    #[cfg(test)]
+    pub(crate) fn shown(&self) -> Option<(u32, u32)> {
+        self.composition.as_ref()?.shown()
     }
     fn create(
         hwnd: Option<HWND>,

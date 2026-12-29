@@ -228,6 +228,8 @@ pub enum Toggle {
     Full,
     Language,
     Animate,
+    #[cfg(windows)]
+    AnimateApps,
     Edge,
     Global,
     Widget(usize),
@@ -340,6 +342,7 @@ pub enum Act {
     TrayItem(u64),
     Speed(u8),
     JellyStrength(u8),
+    WindowMotion(crate::transition::Style),
     ClickLevel(u8),
     InstallUpdate,
     Fit(u8),
@@ -581,6 +584,8 @@ pub enum Effect {
     Login(bool),
     Input(crate::settings_db::InputSetting, u32),
     Launch(String),
+    #[cfg(target_os = "linux")]
+    RunPinned(String),
     Focus(Task),
     Sound(Option<f32>, bool),
     Close,
@@ -695,6 +700,7 @@ impl State {
             time_str: "5".into(),
             ..Default::default()
         };
+        let programs = pref.dock.iter().filter_map(Link::direct_pin).collect();
         Self {
             pref,
             screen: r(0., 0., 1610., 1046.),
@@ -745,7 +751,7 @@ impl State {
             settings: Default::default(),
             search: Default::default(),
             work,
-            programs: vec![],
+            programs,
             tasks: vec![],
             folders: vec![],
             quick: Default::default(),
@@ -871,10 +877,19 @@ impl State {
     pub fn open(&mut self, url: impl Into<String>) {
         self.effects.push(Effect::Launch(url.into()));
     }
+    pub fn task_link(&self, h: isize) -> Option<usize> {
+        let task = self.tasks.iter().find(|t| t.hwnd == h)?;
+        self.programs
+            .iter()
+            .position(|l| l.local_app().is_none() && matches_task(l, task))
+    }
     pub fn pin_of(&self, icon: Icon) -> Option<Pin> {
         match icon {
             Icon::Local(a) => Some(Pin::Local(a)),
             Icon::Link(i) => self.programs.get(i).map(|l| Pin::Windows(l.key.clone())),
+            Icon::Task(h) => self
+                .task_link(h)
+                .map(|i| Pin::Windows(self.programs[i].key.clone())),
             _ => None,
         }
     }
@@ -919,10 +934,11 @@ impl State {
             for t in self.tasks.iter().take(if self.shell { 48 } else { 6 }) {
                 if !v.iter().any(|i| match i {
                     Icon::Link(j) => matches_task(&self.programs[*j], t),
-                    Icon::Task(h) => self.tasks.iter().find(|k| k.hwnd == *h).is_some_and(|k| {
-                        !t.file.is_empty() && k.file.eq_ignore_ascii_case(&t.file)
-                            || k.pid != 0 && k.pid == t.pid
-                    }),
+                    Icon::Task(h) => self
+                        .tasks
+                        .iter()
+                        .find(|k| k.hwnd == *h)
+                        .is_some_and(|k| same_program(k, t)),
                     _ => false,
                 }) {
                     if self.shell
@@ -1111,8 +1127,37 @@ impl State {
         self.work.editor.focus(f, &txt, all);
         self.blink = Instant::now();
     }
-    pub fn set_catalog(&mut self, links: Vec<Link>) {
+    pub fn set_catalog(&mut self, mut links: Vec<Link>) {
         self.search.grid.get_mut().take();
+        // A portable app may be absent from the launcher catalog. Prefer a
+        // real shortcut if Explorer just created one for the same executable.
+        let mut adopted = false;
+        for pin in &mut self.pref.dock {
+            let Some(direct) = Link::direct_pin(pin) else {
+                continue;
+            };
+            if let Some(link) = links
+                .iter()
+                .filter(|l| {
+                    l.key == direct.key
+                        || same_executable(&l.executable, &direct.executable)
+                        || same_executable(&l.target, &direct.executable)
+                })
+                .min_by_key(|l| l.pin_rank.is_none())
+            {
+                if direct.key != link.key {
+                    *pin = Pin::Windows(link.key.clone());
+                    adopted = true;
+                }
+            } else {
+                links.push(direct);
+            }
+        }
+        if adopted {
+            let mut seen = HashSet::new();
+            self.pref.dock.retain(|p| seen.insert(p.clone()));
+            self.mark();
+        }
         self.programs = links;
         self.loaded = true;
         if self.shell && self.pref.sync_pins {
@@ -1282,7 +1327,19 @@ impl State {
         v
     }
 }
+fn same_executable(a: &str, b: &str) -> bool {
+    !a.is_empty() && (a == b || (cfg!(windows) && a.eq_ignore_ascii_case(b)))
+}
+pub fn same_program(a: &Task, b: &Task) -> bool {
+    a.hwnd == b.hwnd
+        || a.pid != 0 && a.pid == b.pid
+        || !a.app_id.is_empty() && a.app_id == b.app_id
+        || same_executable(&a.file, &b.file)
+}
 pub fn matches_task(l: &Link, t: &Task) -> bool {
+    if l.direct() {
+        return same_executable(&l.executable, &t.file);
+    }
     #[cfg(target_os = "linux")]
     if !t.app_id.is_empty() {
         let name = t.app_id.to_lowercase();
@@ -1329,6 +1386,42 @@ pub fn placed_bounds(bounds: Rect, a: App, tile: Option<bool>) -> Rect {
 }
 
 impl Link {
+    pub fn direct(&self) -> bool {
+        self.id.is_none()
+            && self.executable == self.target
+            && self.target == self.key
+            && std::path::Path::new(&self.key).is_absolute()
+    }
+    fn direct_pin(pin: &Pin) -> Option<Self> {
+        let Pin::Windows(path) = pin else { return None };
+        Self::from_executable(path)
+    }
+    pub fn from_executable(path: &str) -> Option<Self> {
+        let file = std::path::Path::new(path);
+        if !file.is_absolute() || path.contains('\0') {
+            return None;
+        }
+        #[cfg(windows)]
+        if !file
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+        {
+            return None;
+        }
+        let name = file.file_stem()?.to_str()?.to_owned();
+        if name.is_empty() {
+            return None;
+        }
+        Some(Self {
+            key: path.into(),
+            executable: path.into(),
+            target: path.into(),
+            search: format!("{} {}", name.to_lowercase(), path.to_lowercase()),
+            name,
+            id: None,
+            pin_rank: None,
+        })
+    }
     pub fn local_app(&self) -> Option<App> {
         let exe = std::path::Path::new(&self.executable)
             .file_name()

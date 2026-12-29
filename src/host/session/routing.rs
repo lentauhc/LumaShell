@@ -27,6 +27,7 @@ thread_local! {
     static FOLDERS:RefCell<Vec<PathBuf>>=const{RefCell::new(Vec::new())};
     static PROTECT_TASKBAR:Cell<bool>=const{Cell::new(false)};
     static TASK_CHANGED:Cell<bool>=const{Cell::new(false)};
+    static BOUNDS_CHANGED:Cell<bool>=const{Cell::new(false)};
 }
 pub(super) fn send_folder(target: HWND, path: &Path) -> bool {
     if !path.is_absolute() || !path.is_dir() {
@@ -114,7 +115,35 @@ unsafe extern "system" fn shown(
     }
     if event == EVENT_SYSTEM_FOREGROUND {
         TASK_CHANGED.set(true);
+        BOUNDS_CHANGED.set(true);
         return;
+    }
+    if matches!(
+        event,
+        EVENT_OBJECT_LOCATIONCHANGE
+            | EVENT_SYSTEM_MOVESIZEEND
+            | EVENT_OBJECT_HIDE
+            | EVENT_OBJECT_UNCLOAKED
+            | EVENT_OBJECT_CLOAKED
+    ) {
+        // Location changes for carets, accessibility children and scrolling
+        // controls must never start a full task enumeration.
+        if !BOUNDS_CHANGED.get()
+            && unsafe { GetAncestor(h, GA_ROOT) } == h
+            && unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) } & WS_EX_NOACTIVATE.0 as isize == 0
+        {
+            BOUNDS_CHANGED.set(true);
+        }
+        return;
+    }
+    motion::native::notice(h, event);
+    if event != EVENT_OBJECT_SHOW {
+        TASK_CHANGED.set(true);
+        BOUNDS_CHANGED.set(true);
+        return;
+    }
+    if unsafe { GetForegroundWindow() } == h {
+        BOUNDS_CHANGED.set(true);
     }
     if !PROTECT_TASKBAR.get() {
         return;
@@ -136,7 +165,17 @@ struct Hooks(Vec<HWINEVENTHOOK>);
 impl Hooks {
     fn start() -> Self {
         let mut v = vec![];
-        for e in [EVENT_SYSTEM_FOREGROUND, EVENT_OBJECT_SHOW] {
+        for e in [
+            EVENT_SYSTEM_FOREGROUND,
+            EVENT_OBJECT_SHOW,
+            EVENT_SYSTEM_MINIMIZESTART,
+            EVENT_SYSTEM_MINIMIZEEND,
+            EVENT_OBJECT_LOCATIONCHANGE,
+            EVENT_SYSTEM_MOVESIZEEND,
+            EVENT_OBJECT_HIDE,
+            EVENT_OBJECT_CLOAKED,
+            EVENT_OBJECT_UNCLOAKED,
+        ] {
             let hook = unsafe {
                 SetWinEventHook(
                     e,
@@ -372,6 +411,12 @@ impl Router {
     }
     pub fn task_change() -> bool {
         TASK_CHANGED.replace(false)
+    }
+    pub fn bounds_change() -> bool {
+        BOUNDS_CHANGED.replace(false)
+    }
+    pub fn appbar_change() {
+        BOUNDS_CHANGED.set(true);
     }
 }
 impl Session {

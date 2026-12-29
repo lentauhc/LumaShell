@@ -921,31 +921,53 @@ fn window_effects(shell: &mut Session, dir: &Path) -> TestResult {
         "missing pinned plugin",
     )?;
     let mut report = motion::native::exercise(shell.host.hwnd, s)?;
+    s.pref.window_motion = crate::transition::Style::Glide;
     std::fs::write(dir.join("fx.txt"), &report)?;
     let mut check = |session: &mut Session, wanted: motion::Kind| -> TestResult {
-        let mut frames = 0;
         let start = Instant::now();
+        let mut frames = 0;
+        let mut stamps = Vec::new();
+        let mut gpu = false;
+        let mut budget = 0.;
         while let Some(fx) = session.motion.as_mut() {
             ensure(fx.kind() == wanted, "unexpected effect")?;
-            frames += 1;
-            if frames == 3 {
-                fx.save_frame(&dir.join(format!("{wanted:?}.png")))?;
+            if frames != fx.frames() {
+                frames = fx.frames();
+                stamps.push(Instant::now());
+                gpu = fx.accelerated();
+                budget = fx.frame_ms();
+                if frames == 3 && !gpu && std::env::args().any(|x| x == "--save-motion-frames") {
+                    fx.save_frame(&dir.join(format!(
+                        "{:?}-{wanted:?}.png",
+                        session.host.state.pref.window_motion
+                    )))?;
+                }
             }
             ensure(
-                start.elapsed().as_secs_f32() < 2.0,
+                start.elapsed().as_secs_f32() < 2.,
                 "animation never stopped",
             )?;
-            std::thread::sleep(Duration::from_millis(16));
+            session.wait();
             session.pump()?;
         }
-        report += &format!(
-            "{wanted:?} {frames} frames, {} ms\n",
-            start.elapsed().as_millis()
-        );
-        std::fs::write(dir.join("fx.txt"), &report)?;
-        if frames < 2 {
+        let mut gaps: Vec<_> = stamps
+            .windows(2)
+            .map(|pair| (pair[1] - pair[0]).as_secs_f32() * 1000.)
+            .collect();
+        if gaps.is_empty() {
             return Err(format!("missing frames for {wanted:?}").into());
         }
+        gaps.sort_by(f32::total_cmp);
+        let missed = gaps.iter().filter(|&&ms| ms > budget * 1.5).count();
+        report += &format!(
+            "{:?} {wanted:?} {frames} frames {}ms gpu={gpu} budget={budget:.2} p50={:.2} p95={:.2} max={:.2} missed={missed}\n",
+            session.host.state.pref.window_motion,
+            start.elapsed().as_millis(),
+            gaps[gaps.len() / 2],
+            gaps[gaps.len() * 95 / 100],
+            gaps[gaps.len() - 1]
+        );
+        std::fs::write(dir.join("fx.txt"), &report)?;
         session.pump()?;
         Ok(())
     };
@@ -959,6 +981,31 @@ fn window_effects(shell: &mut Session, dir: &Path) -> TestResult {
     shell.views[idx].render = true;
     shell.pump()?;
     shell.save_view(idx, &dir.join("plugins.png"))?;
+    shell.host.state.set_offset(Scroll::Prefs, 342.);
+    shell.views[idx].render = true;
+    shell.pump()?;
+    for style in [
+        crate::transition::Style::Dust,
+        crate::transition::Style::Fade,
+        crate::transition::Style::Glide,
+    ] {
+        shell.click(idx, Act::WindowMotion(style))?;
+        ensure(
+            shell.host.state.pref.window_motion == style,
+            "window effect selector failed",
+        )?;
+        if style == crate::transition::Style::Dust {
+            shell.save_view(idx, &dir.join("motion.png"))?;
+        }
+    }
+    let initial_apps = shell.host.state.pref.animate_apps;
+    for value in [!initial_apps, initial_apps] {
+        shell.click(idx, Act::Toggle(Toggle::AnimateApps))?;
+        ensure(
+            shell.host.state.pref.animate_apps == value,
+            "external apps toggle failed",
+        )?;
+    }
     let hwnd = shell.views[idx].hwnd;
     let initial = shell.views[idx].rc;
     let from = POINT {
@@ -1056,6 +1103,41 @@ fn window_effects(shell: &mut Session, dir: &Path) -> TestResult {
         !shell.views.iter().any(|v| v.hwnd == hwnd),
         "closed window retained",
     )?;
+    for style in [
+        crate::transition::Style::Fade,
+        crate::transition::Style::Dust,
+    ] {
+        shell
+            .host
+            .state
+            .dispatch(Act::WindowMotion(style), Rect::default());
+        shell.test_command(SETTINGS)?;
+        check(shell, Open)?;
+        let dock = Act::Dock(Icon::Local(Settings));
+        // A hidden diagnostic HWND cannot actually own the foreground.
+        // Model the same focus update as a real Dock mouse-up.
+        shell.host.state.external = None;
+        ensure(
+            shell.host.state.active() == Some(Settings),
+            "wrong foreground client",
+        )?;
+        shell.host.state.dispatch(dock, Rect::default());
+        shell.pump()?;
+        check(shell, Fold)?;
+        ensure(
+            shell.host.state.win(Settings).is_some_and(|w| w.minimized),
+            "Dock did not minimize Settings",
+        )?;
+        shell.host.state.dispatch(dock, Rect::default());
+        shell.pump()?;
+        check(shell, Restore)?;
+        shell
+            .host
+            .state
+            .dispatch(Act::Close(Settings), Rect::default());
+        shell.pump()?;
+        check(shell, Close)?;
+    }
     shell.test_command(FINDER)?;
     ensure(shell.motion.is_some(), "cancellation precondition")?;
     shell.host.state.pref.motion = false;

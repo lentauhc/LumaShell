@@ -24,6 +24,7 @@ mod platform;
 mod settings_db;
 mod showcase;
 mod tools;
+mod transition;
 mod ui;
 #[cfg_attr(target_os = "linux", path = "linux/wallpaper.rs")]
 mod wallpaper;

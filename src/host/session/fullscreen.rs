@@ -44,7 +44,6 @@ pub(super) fn monitors(
     let windows = actual.into_iter().chain(
         tasks
             .iter()
-            .filter(|t| !t.minimized)
             .map(|t| HWND(t.hwnd as *mut _))
             .filter(|h| *h != fg),
     );
@@ -60,6 +59,13 @@ pub(super) fn monitors(
         }
         let Some(rc) = client_rect(h) else { continue };
         if width(rc) < 64 || height(rc) < 64 {
+            continue;
+        }
+        let mut cloak = 0u32;
+        if unsafe { DwmGetWindowAttribute(h, DWMWA_CLOAKED, (&mut cloak as *mut u32).cast(), 4) }
+            .is_ok()
+            && cloak != 0
+        {
             continue;
         }
         if matches!(

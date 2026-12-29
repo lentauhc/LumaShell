@@ -471,15 +471,12 @@ impl State {
                         "",
                         Act::Launch(icon),
                     );
-                    if !matches!(
-                        icon,
-                        Icon::Local(Finder | Apps | Trash | Downloads) | Icon::Task(_)
-                    ) {
+                    if !matches!(icon, Icon::Local(Finder | Apps | Trash | Downloads)) {
                         item(
                             if s.pinned(icon) {
                                 t("Убрать из Dock", "Remove from Dock")
                             } else {
-                                t("Закрепить в Dock", "Keep in Dock")
+                                t("Закрепить в Dock", "Pin to Dock")
                             },
                             "",
                             Act::Pin(icon),
@@ -494,17 +491,20 @@ impl State {
                                     .programs
                                     .get(i)
                                     .is_some_and(|link| matches_task(link, task)),
-                                Icon::Task(h) => {
-                                    s.tasks.iter().find(|t| t.hwnd == h).is_some_and(|t| {
-                                        t.pid == task.pid
-                                            || !t.file.is_empty() && t.file == task.file
-                                    })
-                                }
+                                Icon::Task(h) => s
+                                    .tasks
+                                    .iter()
+                                    .find(|t| t.hwnd == h)
+                                    .is_some_and(|t| same_program(t, task)),
                                 _ => false,
                             })
                             .take(8)
                             .collect();
-                        if let Some(active) = tasks.first() {
+                        if let Some(active) = tasks
+                            .iter()
+                            .find(|t| Some(t.hwnd) == s.external)
+                            .or_else(|| tasks.first())
+                        {
                             sep!();
                             for t in &tasks {
                                 item(

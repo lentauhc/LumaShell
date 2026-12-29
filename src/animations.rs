@@ -1,5 +1,8 @@
 // Shared Launchpad and desktop motion for the optional Animations plugin.
 impl State {
+    pub fn transitions(&self) -> bool {
+        self.pref.motion && self.pref.use_animations && self.plugins.active(2)
+    }
     pub fn fx(&self, i: usize) -> bool {
         self.plugins.active(1) && self.pref.motion && self.pref.fx[i]
     }

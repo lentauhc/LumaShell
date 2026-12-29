@@ -67,7 +67,9 @@ impl Lease {
         let owner = std::process::id();
         unsafe {
             let ex = GetWindowLongPtrW(source, GWL_EXSTYLE);
-            if !supported(source, WINDOW_EX_STYLE(ex as u32)) || rescue::pid_of(controller) != owner
+            if !supported(source, WINDOW_EX_STYLE(ex as u32))
+                || rescue::pid_of(controller) != owner
+                || !GetPropW(controller, ACTIVE).is_invalid()
             {
                 return Err(E_INVALIDARG.into());
             }

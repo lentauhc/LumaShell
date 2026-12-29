@@ -137,17 +137,22 @@ fn pattern(title: &str, b: RECT, ink: u32) -> Result<Target> {
         if RegisterClassExW(&cls) == 0 {
             return Err(Error::from_thread());
         }
+        let ordinary = ink == INK && mode("dock");
         let window = Target(CreateWindowExW(
-            WS_EX_TOOLWINDOW
-                | WS_EX_TOPMOST
-                | if ink == INK && mode("gpu") {
-                    WS_EX_NOREDIRECTIONBITMAP
-                } else {
-                    WINDOW_EX_STYLE(0)
-                },
+            if ordinary {
+                WINDOW_EX_STYLE(0)
+            } else {
+                WS_EX_TOOLWINDOW
+                    | WS_EX_TOPMOST
+                    | if ink == INK && mode("gpu") {
+                        WS_EX_NOREDIRECTIONBITMAP
+                    } else {
+                        WINDOW_EX_STYLE(0)
+                    }
+            },
             CLASS_NAME,
             &HSTRING::from(title),
-            if ink == INK && mode("framed") {
+            if ordinary || ink == INK && mode("framed") {
                 WS_OVERLAPPEDWINDOW
             } else {
                 WS_POPUP
@@ -164,7 +169,7 @@ fn pattern(title: &str, b: RECT, ink: u32) -> Result<Target> {
         SetWindowLongPtrW(window.0, GWLP_USERDATA, ink as isize);
         SetWindowPos(
             window.0,
-            Some(HWND_TOPMOST),
+            Some(if ordinary { HWND_TOP } else { HWND_TOPMOST }),
             0,
             0,
             0,
@@ -222,7 +227,7 @@ fn native_composition_pixels() -> TestResult {
             SetPropW(src.0, w!("Luma.Test.Ready"), Some(HANDLE(1usize as _)))?;
         }
         let start = Instant::now();
-        while start.elapsed() < Duration::from_secs(4)
+        while start.elapsed() < Duration::from_secs(12)
             && unsafe { IsWindowVisible(src.0) }.as_bool()
         {
             messages();
@@ -273,6 +278,13 @@ fn native_composition_pixels() -> TestResult {
     let ex = unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) };
     let result = (|| -> TestResult {
         settle();
+        if mode("fullscreen") {
+            return fullscreen_resize(h, b);
+        }
+        if mode("dock") {
+            transitions::checks::dock(ctrl.0, h, b)?;
+            return Ok(());
+        }
         let colors = || -> Result<[u32; 4]> {
             Ok([
                 sample(b.left + 32, b.top + 42)?,
@@ -288,6 +300,19 @@ fn native_composition_pixels() -> TestResult {
                 && close_to(original[1], INK)
                 && close_to(original[2], PAPER)
         );
+        transitions::checks::check_composition(
+            ctrl.0,
+            h,
+            b,
+            || {
+                settle();
+                let pixels = colors()?;
+                Ok([pixels[0], pixels[1], pixels[2]])
+            },
+            INK,
+            PAPER,
+        )?;
+        assert_eq!(ex, unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) });
         let before = at(b.left + 230, b.top, width(b), height(b));
         let mut m = Mirror::new(h, before, &env)?;
         eprintln!(
@@ -348,4 +373,67 @@ fn native_composition_pixels() -> TestResult {
     assert!(child.wait()?.success());
     drop(paper);
     result
+}
+
+fn fullscreen_resize(h: HWND, initial: RECT) -> TestResult {
+    // Resize only our helper, never a user app. Its exact bounds are a
+    // miniature display, so we can test a borderless game without taking focus.
+    let d = Display {
+        rect: initial,
+        primary: true,
+        dpi: 96,
+    };
+    let other = Display {
+        rect: at(-1920, 0, 1920, 1080),
+        primary: false,
+        dpi: 96,
+    };
+    let mut router = routing::Router::default();
+    router.start();
+    let mut samples = vec![];
+    for i in 0..24 {
+        messages();
+        routing::Router::bounds_change();
+        let full = i % 2 == 1;
+        let start = Instant::now();
+        unsafe {
+            SetWindowPos(
+                h,
+                None,
+                initial.left,
+                initial.top,
+                width(initial),
+                height(initial) - if full { 0 } else { 10 },
+                SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER,
+            )?;
+        }
+        loop {
+            messages();
+            if routing::Router::bounds_change() {
+                let result = fullscreen::monitors(&[d, other], &[], h, &[]);
+                if result == [full, false] {
+                    break;
+                }
+            }
+            if start.elapsed() > Duration::from_millis(175) {
+                return Err(format!("resize event missing for {i}").into());
+            }
+            unsafe {
+                MsgWaitForMultipleObjectsEx(None, 190, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            }
+        }
+        samples.push(start.elapsed().as_secs_f64() * 1e3);
+        unsafe {
+            DwmFlush()?;
+        }
+    }
+    samples.sort_by(f64::total_cmp);
+    eprintln!(
+        "DWM frame fullscreen {} events p50={:.2}ms p95={:.2}ms max={:.2}ms",
+        samples.len(),
+        samples[12],
+        samples[22],
+        samples[23]
+    );
+    Ok(())
 }

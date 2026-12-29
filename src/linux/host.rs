@@ -108,7 +108,19 @@ fn step() {
             return;
         }
         if host.needs_frame() && !FRAME_QUEUED.replace(true) {
-            let delay = Duration::from_micros(16_667)
+            // Follow the display containing the animated client. Other
+            // surfaces keep the existing idle and video scheduling.
+            let interval = host
+                .views
+                .iter()
+                .find(|v| v.transition && v.visible && !v.minimized)
+                .and_then(|v| host.displays.get(v.display))
+                .map(|d| d.monitor.refresh_rate())
+                .filter(|&rate| rate >= 30_000)
+                .map_or(Duration::from_micros(16_667), |rate| {
+                    Duration::from_secs_f64(1000. / rate.min(240_000) as f64)
+                });
+            let delay = interval
                 .saturating_sub(frame_start.elapsed())
                 .max(Duration::from_millis(1));
             glib::timeout_add_local_once(delay, || {
@@ -728,12 +740,15 @@ impl Host {
         if self.done {
             return Ok(());
         }
-        if self
-            .state
-            .leaving
-            .as_ref()
-            .is_some_and(|l| l.at.elapsed().as_secs_f32() >= if l.fold { 0.285 } else { 0.14 })
-        {
+        if self.state.leaving.as_ref().is_some_and(|l| {
+            !self.state.transitions()
+                || l.at.elapsed().as_secs_f32()
+                    >= self
+                        .state
+                        .pref
+                        .window_motion
+                        .seconds(self.state.duration(), l.fold, false)
+        }) {
             self.state.leaving = None;
         }
         if self.render || self.desktop_dirty {
@@ -754,6 +769,8 @@ impl Host {
             }
             if v.visible && !v.minimized {
                 v.animate(&self.state);
+            } else if v.transition {
+                v.stop_transition();
             }
         }
         if self
@@ -832,6 +849,32 @@ pub fn run() -> Result {
         );
     }
     let host = Host::new(control, windowed, layer, cmd)?;
+    // Wake immediately for window state changes on our own connections.
+    // The slower timer below remains a fallback for other periodic tasks.
+    use std::os::fd::AsRawFd;
+    let watch = host
+        .x
+        .as_ref()
+        .map(|x| x.conn.stream().as_raw_fd())
+        .or_else(|| host.way.as_ref().map(wayland::Wayland::fd))
+        .map(|fd| {
+            let closed = glib::IOCondition::ERR | glib::IOCondition::HUP | glib::IOCondition::NVAL;
+            let active = std::rc::Rc::new(Cell::new(true));
+            let flag = active.clone();
+            let source = glib::source::unix_fd_add_local(
+                fd,
+                glib::IOCondition::IN | closed,
+                move |_, event| {
+                    if event.intersects(closed) {
+                        flag.set(false);
+                        return glib::ControlFlow::Break;
+                    }
+                    step();
+                    glib::ControlFlow::Continue
+                },
+            );
+            (source, active)
+        });
     if let Some(screen) = gdk::Screen::default() {
         screen.connect_monitors_changed(|_| queue(0, Event::DisplaysChanged));
     }
@@ -845,6 +888,11 @@ pub fn run() -> Result {
     });
     wake();
     gtk::main();
+    if let Some((source, active)) = watch
+        && active.get()
+    {
+        source.remove();
+    }
     HOST.with_borrow_mut(|h| {
         if let Some(mut host) = h.take() {
             host.save();

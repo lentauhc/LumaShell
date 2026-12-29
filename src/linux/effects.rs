@@ -77,6 +77,17 @@ impl Host {
                         s.caret_visible(&self.canvas);
                     }
                 }
+                Effect::RunPinned(path) => {
+                    if !platform::spawn(&path, &[]) {
+                        s.notify(
+                            s.t(
+                                "Не удалось запустить программу",
+                                "App could not be launched",
+                            ),
+                            None,
+                        );
+                    }
+                }
                 Effect::Launch(target) if target == "luma:power" => {
                     queue(0, Event::Command(Command::Power));
                 }

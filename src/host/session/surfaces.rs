@@ -311,13 +311,16 @@ impl Dib {
         }
     }
     pub(super) fn present(&self, h: HWND, rc: RECT) -> Result<()> {
+        self.present_alpha(h, rc, 255)
+    }
+    pub(super) fn present_alpha(&self, h: HWND, rc: RECT, opacity: u8) -> Result<()> {
         if width(rc) > self.w || height(rc) > self.h {
             return Err(E_INVALIDARG.into());
         }
         unsafe {
             let alpha = BLENDFUNCTION {
                 BlendOp: AC_SRC_OVER as u8,
-                SourceConstantAlpha: 255,
+                SourceConstantAlpha: opacity,
                 AlphaFormat: AC_SRC_ALPHA as u8,
                 ..Default::default()
             };
@@ -483,6 +486,7 @@ pub(super) struct View {
     pub minimized: bool,
     pub canvas: Canvas,
     backdrop: Backdrop,
+    suppress_native_motion: bool,
     pub(super) art: Art,
     dib: Option<Dib>,
     map: Map,
@@ -627,6 +631,7 @@ impl View {
             minimized: false,
             canvas,
             backdrop: Backdrop::Opaque,
+            suppress_native_motion: false,
             art,
             dib,
             map: Map::default(),
@@ -640,8 +645,12 @@ impl View {
                 windows::Win32::UI::Shell::DragAcceptFiles(hwnd, true);
             }
         }
+        if role.bar() {
+            out.set_transitions(true);
+        }
         if let Client(a) = role {
             out.minimum(a);
+            out.set_transitions(s.transitions());
             unsafe {
                 let _ = DwmSetWindowAttribute(
                     hwnd,
@@ -668,6 +677,23 @@ impl View {
             matches!(role, Desktop | Client(Settings | About)),
             role == Client(Settings),
         )
+    }
+    // A simultaneous Windows restore would expose an empty backing surface.
+    // Track plugin changes on existing windows as well as newly created ones.
+    pub(super) fn set_transitions(&mut self, enabled: bool) {
+        if enabled == self.suppress_native_motion {
+            return;
+        }
+        let disabled = BOOL::from(enabled);
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                self.hwnd,
+                DWMWA_TRANSITIONS_FORCEDISABLED,
+                (&disabled as *const BOOL).cast(),
+                size_of::<BOOL>() as u32,
+            );
+        }
+        self.suppress_native_motion = enabled;
     }
     fn minimum(&mut self, app: App) {
         let (w, h) = app.minimum();
@@ -752,6 +778,9 @@ impl View {
     }
     pub fn dock_context(&self, s: &mut State) {
         self.motion.load(s);
+    }
+    pub(super) fn dock_items(&self) -> &[(Icon, Rect)] {
+        &self.motion.items
     }
     pub fn blink_search(&mut self, on: bool) -> bool {
         if let Some(dib) = &mut self.dib
@@ -1041,9 +1070,17 @@ mod tests {
             primary: true,
         };
         d.apply(&mut s);
-        s.open_win(Finder);
+        let app = if matches!(
+            std::env::var("LUMA_TEST_VIEW").as_deref(),
+            Ok("settings" | "timing")
+        ) {
+            Settings
+        } else {
+            Finder
+        };
+        s.open_win(app);
         let art = Art::new(&Canvas::new(None, 32, 32)?, 0, "")?;
-        let mut v = View::create(Client(Finder), 0, d, &s, &art, &mut Default::default())?;
+        let mut v = View::create(Client(app), 0, d, &s, &art, &mut Default::default())?;
         let h = v.hwnd;
         let b = v.rc;
         unsafe {
@@ -1118,6 +1155,7 @@ mod tests {
                         (red & 255) > (blue & 255) + 30 && (blue >> 16) > (red >> 16) + 30,
                         "background not visible: {red:x} {blue:x}"
                     );
+                    motion::check_client_transition(&mut v, d, &mut s, &art, sample)?;
                 } else {
                     assert_eq!(red, blue);
                 }

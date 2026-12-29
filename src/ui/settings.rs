@@ -1135,8 +1135,8 @@ impl Rows<'_, '_> {
                         "\u{e8a7}",
                         0x168fdd,
                         t(
-                            "Окна Luma плавно открываются, сворачиваются и закрываются.",
-                            "Smoothly open, minimise and close Luma windows.",
+                            "Выберите движение, плавное затухание или рассыпание в пыль.",
+                            "Choose a glide, a soft fade or a cloud of dust.",
                         ),
                     ),
                     (
@@ -1242,6 +1242,26 @@ impl Rows<'_, '_> {
                     );
                     if !busy {
                         u.region(button, act);
+                    }
+                    if i == 2 && enabled {
+                        use crate::transition::Style;
+                        self.section(t("Эффект для окон", "Window effect"));
+                        let b = self.take(33., 12.);
+                        u.segment(
+                            b,
+                            &[
+                                (t("Полёт", "Glide"), Act::WindowMotion(Style::Glide)),
+                                (t("Затухание", "Fade"), Act::WindowMotion(Style::Fade)),
+                                (t("Пыль", "Dust"), Act::WindowMotion(Style::Dust)),
+                            ],
+                            f.window_motion as usize,
+                        );
+                        #[cfg(windows)]
+                        self.toggles(&[(
+                            t("Окна других приложений", "Other applications"),
+                            Toggle::AnimateApps,
+                            f.animate_apps,
+                        )]);
                     }
                 }
                 if s.plugins.active(4) {

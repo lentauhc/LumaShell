@@ -167,6 +167,9 @@ impl State {
         }
     }
     fn close_win(&mut self, a: App, fold: bool) {
+        if self.request_focus == Some(a) {
+            self.request_focus = None;
+        }
         if matches!(a, Finder | Photos | Music | Videos | Preview) && !fold {
             self.schedule_thumbnail_sweep();
         }
@@ -305,6 +308,11 @@ impl State {
             }
             Icon::Link(i) => {
                 if let Some(l) = self.programs.get(i) {
+                    #[cfg(target_os = "linux")]
+                    if l.direct() {
+                        self.effects.push(Effect::RunPinned(l.executable.clone()));
+                        return;
+                    }
                     if self.shell
                         && let Some(a) = l.local_app()
                     {
@@ -317,10 +325,95 @@ impl State {
             Icon::Empty => (),
         }
     }
+    // Only a Dock click toggles the foreground window. Launchpad, shortcuts,
+    // search and the window list must always activate or restore it.
+    fn toggle_dock_window(&mut self, icon: Icon) -> bool {
+        let link = match icon {
+            Icon::Link(i) => self.programs.get(i),
+            Icon::Local(app) => self
+                .pref
+                .overrides
+                .iter()
+                .find(|(a, _)| *a == app)
+                .and_then(|(_, key)| self.programs.iter().find(|p| p.key == *key)),
+            _ => None,
+        };
+        let local = match (icon, link) {
+            (Icon::Local(a), None) => Some(a),
+            (_, Some(l)) if self.shell => l.local_app(),
+            _ => None,
+        };
+        if let Some(app) = local {
+            if self.panel == Panel::Closed && self.external.is_none() && self.active() == Some(app)
+            {
+                self.bounce = None;
+                self.close_win(app, true);
+                return true;
+            }
+            if self.win(app).is_some() {
+                self.focus_win(app);
+                return true;
+            }
+        }
+        let task = match icon {
+            Icon::Task(h) => self.tasks.iter().find(|t| t.hwnd == h).and_then(|app| {
+                self.tasks
+                    .iter()
+                    .filter(|t| same_program(t, app))
+                    .min_by_key(|t| (Some(t.hwnd) != self.external, t.minimized, t.hwnd != h))
+            }),
+            _ => link.and_then(|l| {
+                self.tasks
+                    .iter()
+                    .filter(|t| matches_task(l, t))
+                    .min_by_key(|t| (Some(t.hwnd) != self.external, t.minimized))
+            }),
+        };
+        let Some(task) = task.cloned() else {
+            return false;
+        };
+        let fold =
+            self.panel == Panel::Closed && !task.minimized && Some(task.hwnd) == self.external;
+        self.dismiss();
+        self.bounce = None;
+        self.effects.push(if fold {
+            Effect::Manage(task, WindowCommand::Minimize)
+        } else {
+            Effect::Focus(task)
+        });
+        true
+    }
     fn pin(&mut self, icon: Icon) {
         if matches!(icon, Icon::Local(Apps | Finder | Downloads | Trash)) {
             return;
         }
+        let icon = if let Icon::Task(h) = icon {
+            if let Some(i) = self.task_link(h) {
+                Icon::Link(i)
+            } else if let Some(link) = self
+                .tasks
+                .iter()
+                .find(|t| t.hwnd == h)
+                .and_then(|t| Link::from_executable(&t.file))
+            {
+                // Persist the launch target, never the window title, PID,
+                // transient HWND or command-line arguments.
+                let i = self.programs.len();
+                self.programs.push(link);
+                Icon::Link(i)
+            } else {
+                self.notify(
+                    self.t(
+                        "Не удалось определить файл приложения",
+                        "Cannot locate the application file",
+                    ),
+                    None,
+                );
+                return;
+            }
+        } else {
+            icon
+        };
         if let Some(pin) = self.pin_of(icon) {
             #[cfg(target_os = "linux")]
             if self.shell {
@@ -451,6 +544,8 @@ impl State {
             Toggle::Full => &mut f.open_fullscreen,
             Toggle::Language => &mut f.english,
             Toggle::Animate => &mut f.use_animations,
+            #[cfg(windows)]
+            Toggle::AnimateApps => &mut f.animate_apps,
             Toggle::Edge => &mut f.edge_bars,
             Toggle::Global => &mut f.hotkeys,
             Toggle::Widget(i) => &mut f.widgets[i],
@@ -616,6 +711,10 @@ impl State {
                 self.pref.jelly_strength = i.min(2);
                 self.mark();
             }
+            Act::WindowMotion(style) => {
+                self.pref.window_motion = style;
+                self.mark();
+            }
             Act::ClickLevel(i) => {
                 self.pref.click_level = i.min(2);
                 self.mark();
@@ -681,12 +780,7 @@ impl State {
                 }
             }
             Act::Launch(i) | Act::Dock(i) => {
-                if let Act::Dock(Icon::Link(idx)) = act
-                    && let Some(link) = self.programs.get(idx)
-                    && let Some(task) = self.tasks.iter().find(|t| matches_task(link, t))
-                {
-                    self.effects.push(Effect::Focus(task.clone()));
-                    self.dismiss();
+                if matches!(act, Act::Dock(_)) && self.toggle_dock_window(i) {
                     return;
                 }
                 if i == Icon::Local(Apps) && self.panel == Panel::Launchpad {
@@ -1371,6 +1465,10 @@ impl State {
             if let Some(l) = self.programs.get(i)
                 && !self.requests.contains(&l.key)
             {
+                if l.direct() {
+                    needed.push((l.key.clone(), PathBuf::from(&l.executable), true));
+                    continue;
+                }
                 self.requests.insert(l.key.clone());
                 self.effects
                     .push(Effect::Job(Job::ProgramIcon(l.key.clone())));

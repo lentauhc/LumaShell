@@ -361,6 +361,8 @@ pub struct Prefs {
     #[serde(deserialize_with = "read_plugins")]
     pub plugins: [bool; PLUGIN_COUNT],
     pub jelly_strength: u8,
+    pub window_motion: crate::transition::Style,
+    pub animate_apps: bool,
     pub click_level: u8,
     pub fx: [bool; 3],
     pub speed: u8,
@@ -429,6 +431,8 @@ impl Default for Prefs {
             show_desktop: false,
             plugins: [false; PLUGIN_COUNT],
             jelly_strength: 1,
+            window_motion: Default::default(),
+            animate_apps: true,
             click_level: 1,
             fx: [true; 3],
             speed: 1,

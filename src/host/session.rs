@@ -144,6 +144,8 @@ unsafe extern "system" fn session_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             APPBAR_MESSAGE => {
                 if wp.0 == windows::Win32::UI::Shell::ABN_POSCHANGED as usize {
                     enqueue(h, Event::Hotkey(REPOSITION));
+                } else if wp.0 == windows::Win32::UI::Shell::ABN_FULLSCREENAPP as usize {
+                    routing::Router::appbar_change();
                 }
                 return LRESULT(0);
             }
@@ -250,6 +252,7 @@ struct Session {
     target: usize,
     drag: Option<Drag>,
     motion: Option<motion::Effect>,
+    external_motion: motion::native::External,
     jelly: motion::native::Worker,
     keys: Option<keys::Keys>,
     guard: Option<rescue::Guard>,
@@ -263,6 +266,7 @@ struct Session {
     panel: Panel,
     last_fg: HWND,
     fullscreen: Vec<bool>,
+    bounds_recheck: Option<Instant>,
     poll: Instant,
     last_devices: Instant,
     last_tasks: Instant,
@@ -284,6 +288,7 @@ impl Drop for Session {
         routing::Router::protect(false);
         self.keys.take();
         self.motion.take();
+        self.external_motion.reset();
         self.jelly.reset();
         self.views.clear();
         if self.applied
@@ -335,6 +340,7 @@ impl Session {
             views: Vec::new(),
             drag: None,
             motion: None,
+            external_motion: Default::default(),
             jelly: Default::default(),
             keys: None,
             guard: None,
@@ -348,6 +354,7 @@ impl Session {
             panel: Panel::Closed,
             last_fg: HWND::default(),
             fullscreen: Vec::new(),
+            bounds_recheck: None,
             poll: early,
             last_devices: early,
             last_tasks: early,
@@ -419,6 +426,7 @@ impl Session {
     fn build_desktops(&mut self) -> TestResult {
         self.host.art.reset_displays();
         self.motion.take();
+        self.external_motion.reset();
         self.jelly.reset();
         self.host.state.brightness.reset();
         self.host.state.layout.monitors = self.screens.iter().map(|d| d.rect).collect();
@@ -693,6 +701,29 @@ impl Session {
         }
         if !matches!(e, Event::Motion(_)) || matches!(role, Overlay) {
             self.prepare(display);
+        }
+        // A fast second click can arrive before the task poll. The Dock is
+        // non-activating, so the foreground HWND still identifies the app.
+        if role == Dock && matches!(e, Event::Up(_)) && !TESTING.get() {
+            let fg = unsafe { GetForegroundWindow() };
+            let own = self.views.iter().find(|v| v.hwnd == fg);
+            let s = &mut self.host.state;
+            s.external = if own.is_none() && !fg.is_invalid() {
+                Some(fg.0 as isize)
+            } else {
+                None
+            };
+            if let Some(app) = own.and_then(|v| v.role.client()) {
+                if s.active() != Some(app) && s.panel == Panel::Closed {
+                    s.focus_win(app);
+                    s.request_focus = None;
+                }
+            } else if own.is_some_and(|v| v.role == Desktop) {
+                s.on_desktop = true;
+            }
+            for t in &mut s.tasks {
+                t.minimized = unsafe { IsIconic(HWND(t.hwnd as _)) }.as_bool();
+            }
         }
         let v = &mut self.views[idx];
         let s = &mut self.host.state;
@@ -984,6 +1015,7 @@ impl Session {
             match v.role {
                 Client(a) => {
                     let Some(w) = state.win(a) else { continue };
+                    v.set_transitions(state.transitions());
                     if v.minimized != w.minimized {
                         v.minimized = w.minimized;
                         // Restore can discard the HWND backing pixels without
@@ -1078,6 +1110,18 @@ impl Session {
             self.views[i].front();
         }
         drew |= self.motion_frame();
+        let allow_external = self.guard.is_some()
+            && self.motion.is_none()
+            && self.drag.is_none()
+            && !TESTING.get()
+            && !self.host.done;
+        self.external_motion.tick(
+            self.host.hwnd,
+            &self.host.state,
+            &self.screens,
+            &self.views,
+            allow_external,
+        );
         self.jelly.tick(
             self.host.hwnd,
             &self.host.state,
@@ -1085,6 +1129,7 @@ impl Session {
             self.panel == Panel::Closed
                 && self.drag.is_none()
                 && self.motion.is_none()
+                && self.external_motion.delay().is_none()
                 && self.guard.is_some()
                 && !self.host.done,
         );
@@ -1144,8 +1189,33 @@ impl Session {
                     }
                 }
                 Effect::Manage(task, cmd) => {
-                    if !TESTING.get() && !platform::manage_task(&task, cmd) {
+                    if !TESTING.get()
+                        && !(self.guard.is_some()
+                            && self.external_motion.exit(
+                                self.host.hwnd,
+                                s,
+                                &self.screens,
+                                &self.views,
+                                &task,
+                                cmd,
+                            ))
+                        && !platform::manage_task(&task, cmd)
+                    {
                         s.notify(s.t("Окно недоступно", "Window unavailable"), None);
+                    }
+                }
+                Effect::Focus(task) => {
+                    if !TESTING.get()
+                        && !self.external_motion.focus(
+                            self.guard.as_ref().map(|_| self.host.hwnd),
+                            s,
+                            &self.screens,
+                            &self.views,
+                            &task,
+                            platform::focus_task,
+                        )
+                    {
+                        s.notify(s.t("Окно больше недоступно", "Window unavailable"), None);
                     }
                 }
                 Effect::ShowDesktop => {
@@ -1215,6 +1285,30 @@ impl Session {
         Ok(())
     }
 
+    fn update_bars(&mut self, fg: HWND) {
+        let new = fullscreen::monitors(&self.screens, &self.host.state.tasks, fg, &self.views);
+        if self.fullscreen == new {
+            return;
+        }
+        for v in &mut self.views {
+            if !v.role.bar() {
+                continue;
+            }
+            let old = self.fullscreen.get(v.display).copied().unwrap_or(false);
+            let covered = new.get(v.display).copied().unwrap_or(false);
+            if old == covered {
+                continue;
+            }
+            // A layered bar retains its image while hidden. Display it now
+            // and let render refresh dirty icons and labels afterwards.
+            if covered {
+                v.show(false)
+            } else if (v.role == Top || self.host.state.pref.bars) && !v.render {
+                v.show(true);
+            }
+        }
+        self.fullscreen = new;
+    }
     fn status(&mut self) -> TestResult {
         if self.layout_pending || self.last_devices.elapsed().as_secs() >= 4 {
             self.last_devices = Instant::now();
@@ -1226,7 +1320,18 @@ impl Session {
                 self.build_desktops()?;
             }
         }
-        if self.poll.elapsed() < Duration::from_millis(225) && !routing::Router::task_change() {
+        let changed = routing::Router::task_change();
+        let geometry = routing::Router::bounds_change();
+        // Process F11 and borderless transitions before the slower checks
+        // for app names, taskbar pins, updates and device status.
+        if !TESTING.get() && (geometry || self.bounds_recheck.is_some_and(|t| Instant::now() >= t))
+        {
+            self.update_bars(unsafe { GetForegroundWindow() });
+            // Some applications change WS_CAPTION separately from the size.
+            // Verify once after the final event, without polling at idle.
+            self.bounds_recheck = geometry.then(|| Instant::now() + Duration::from_millis(16));
+        }
+        if self.poll.elapsed() < Duration::from_millis(225) && !changed {
             return Ok(());
         }
         self.poll = Instant::now();
@@ -1296,8 +1401,7 @@ impl Session {
             self.last_fg = fg;
         }
         if !TESTING.get() {
-            self.fullscreen =
-                fullscreen::monitors(&self.screens, &self.host.state.tasks, fg, &self.views);
+            self.update_bars(fg);
         }
         if self.host.state.pref.hide && !TESTING.get() {
             let p = pointer();
@@ -1505,16 +1609,33 @@ impl Session {
     }
     fn wait(&self) {
         let s = &self.host.state;
-        let busy = self
+        let painting = self
             .views
             .iter()
             .any(|v| v.visible && !v.minimized && (v.moving || v.render))
-            || self.motion.as_ref().is_some_and(|m| m.moving())
             || s.work.watch.since.is_some() && s.active() == Some(Clock);
+        let busy = painting
+            || self.motion.as_ref().is_some_and(|m| m.moving())
+            || self.external_motion.delay().is_some()
+            || self.bounds_recheck.is_some();
         let timeout = if busy {
             // Budget from frame start, including draw / present. A regular 16 ms
             // timeout often wakes two Windows timer ticks later (about 31 ms).
-            let left = FRAME_INTERVAL.saturating_sub(self.last_frame.elapsed());
+            let mut left = self.motion.as_ref().filter(|fx| fx.moving()).map_or_else(
+                || {
+                    self.external_motion.delay().unwrap_or_else(|| {
+                        if painting {
+                            FRAME_INTERVAL.saturating_sub(self.last_frame.elapsed())
+                        } else {
+                            FRAME_INTERVAL
+                        }
+                    })
+                },
+                motion::Effect::delay,
+            );
+            if let Some(when) = self.bounds_recheck {
+                left = left.min(when.saturating_duration_since(Instant::now()));
+            }
             if !left.is_zero()
                 && let Some(timer) = self.frame_timer
             {

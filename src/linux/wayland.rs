@@ -244,6 +244,10 @@ pub(super) struct Wayland {
 }
 
 impl Wayland {
+    pub(super) fn fd(&self) -> std::os::fd::RawFd {
+        use std::os::fd::{AsFd, AsRawFd};
+        self.queue.as_fd().as_raw_fd()
+    }
     pub(super) fn new() -> Option<Self> {
         let conn = Connection::connect_to_env().ok()?;
         let mut queue = conn.new_event_queue();

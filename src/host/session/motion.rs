@@ -1,9 +1,11 @@
 //! In-process window animation and the spring shared with the native window
 //! follower. A drag owns one surface, including pauses before mouse-up.
+mod flight;
 pub(super) mod native;
 use self::Kind::*;
 use super::*;
-use crate::paint::Bitmap;
+use crate::transition::{Style as MotionStyle, smooth};
+use flight::Flight;
 use std::collections::VecDeque;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -15,9 +17,6 @@ pub(super) enum Kind {
     Jelly,
 }
 impl State {
-    pub(super) fn transitions(&self) -> bool {
-        self.pref.motion && self.pref.use_animations && self.plugins.active(2)
-    }
     pub(super) fn flexible(&self) -> bool {
         self.pref.motion && self.plugins.active(3)
     }
@@ -25,16 +24,22 @@ impl State {
 
 struct Layer {
     hwnd: HWND,
-    clipped: Option<HWND>,
     cloaked: Option<HWND>,
-    dib: Dib,
+    dib: Option<Dib>,
 }
 impl Layer {
-    fn new(w: i32, h: i32, kind: Kind) -> Result<Self> {
-        let dib = Dib::new(w, h)?;
+    fn new(bounds: RECT, kind: Kind, gpu: bool) -> Result<Self> {
+        let (w, h) = (width(bounds), height(bounds));
+        let dib = if gpu { None } else { Some(Dib::new(w, h)?) };
         // During entry, a fast second click must not land in the application
         // underneath. Movement itself uses the client's existing mouse capture.
-        let mut style = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED;
+        let mut style = WS_EX_TOOLWINDOW
+            | WS_EX_NOACTIVATE
+            | if gpu {
+                WS_EX_NOREDIRECTIONBITMAP
+            } else {
+                WS_EX_LAYERED
+            };
         if matches!(kind, Close | Fold) {
             style |= WS_EX_TRANSPARENT;
         }
@@ -44,8 +49,8 @@ impl Layer {
                 PANEL_CLASS,
                 w!(""),
                 WS_POPUP,
-                0,
-                0,
+                bounds.left,
+                bounds.top,
                 w,
                 h,
                 None,
@@ -56,25 +61,15 @@ impl Layer {
         };
         Ok(Self {
             hwnd,
-            clipped: None,
             cloaked: None,
             dib,
         })
     }
     fn cover(&mut self, client: HWND) -> Result<()> {
-        // Luma client HWNDs normally have no region. Windows owns the empty
-        // region after success. Keep the existing mouse capture during a drag.
-        unsafe {
-            let clip = CreateRectRgn(0, 0, 0, 0);
-            if clip.is_invalid() {
-                return Err(Error::from_thread());
-            }
-            if SetWindowRgn(client, Some(clip), false) == 0 {
-                let _ = DeleteObject(clip.into());
-                return Err(E_FAIL.into());
-            }
-            self.clipped = Some(client);
-        }
+        // An empty window region still leaves the acrylic/restore rectangle
+        // behind. Hide all DWM visuals associated with the original together.
+        Self::cloak(client, true)?;
+        self.cloaked = Some(client);
         Ok(())
     }
     // This applies exclusively to a Luma client. Keep the HWND and mouse
@@ -114,18 +109,122 @@ impl Drop for Layer {
         unsafe {
             if let Some(h) = self.cloaked.take() {
                 let _ = Self::cloak(h, false);
-                // Let the compositor show the client underneath before the
-                // final layer disappears. Never wait for DWM during motion.
-                if !TESTING.get() && IsWindowVisible(h).as_bool() {
-                    let _ = DwmFlush();
-                }
-            }
-            if let Some(h) = self.clipped.take() {
-                SetWindowRgn(h, None, true);
+                // Hide the overlay in the same compositor update. Waiting
+                // for DWM here blends two copies of the translucent client.
+                let _ = ShowWindow(self.hwnd, SW_HIDE);
             }
             let _ = DestroyWindow(self.hwnd);
         }
     }
+}
+
+/// Sample only two solid diagnostic colors through a real minimized/restored
+/// client, including the fully transparent first frame and the handoff.
+#[cfg(test)]
+pub(super) fn check_client_transition(
+    v: &mut View,
+    d: Display,
+    s: &mut State,
+    art: &Art,
+    sample: impl Fn(u32) -> Result<u32>,
+) -> TestResult {
+    s.pref.plugins[2] = true;
+    s.pref.motion = true;
+    s.pref.use_animations = true;
+    s.init_plugins();
+    v.set_transitions(true);
+    let pair = || -> Result<[u32; 2]> { Ok([sample(0xff0000)?, sample(0x0000ff)?]) };
+    let diff = |p: [u32; 2]| {
+        (p[0] & 255)
+            .abs_diff(p[1] & 255)
+            .min((p[1] >> 16).abs_diff(p[0] >> 16))
+    };
+    let mut device = Default::default();
+    for style in [MotionStyle::Fade, MotionStyle::Glide, MotionStyle::Dust] {
+        s.pref.window_motion = style;
+        unsafe {
+            let _ = ShowWindow(v.hwnd, SW_SHOWMINNOACTIVE);
+            assert!(IsIconic(v.hwnd).as_bool());
+        }
+        let mut fx = Effect::begin(v, d, s, art, Restore, &mut device)?;
+        unsafe {
+            let _ = ShowWindow(v.hwnd, SW_SHOWNOACTIVATE);
+            assert!(!IsIconic(v.hwnd).as_bool());
+        }
+        v.paint(s, d, art)?;
+        let Frames::Flight(tex) = &mut fx.frame else {
+            unreachable!()
+        };
+        let mut frame = |t| -> Result<[u32; 2]> {
+            tex.paint(&mut fx.layer, s, Restore, t)?;
+            unsafe {
+                SetWindowPos(
+                    fx.layer.hwnd,
+                    Some(HWND_TOPMOST),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                )?;
+            }
+            pair()
+        };
+        let blank = frame(0.)?;
+        let half = frame(0.5)?;
+        let end = frame(1.)?;
+        let gpu = fx.accelerated();
+        if std::env::var("LUMA_TEST_VIEW").as_deref() == Ok("timing") {
+            let mut shown = vec![];
+            let mut ticks = vec![];
+            while fx.render(s, Some(v.rc), false)? {
+                if let Frames::Flight(f) = &fx.frame
+                    && let Some(pair) = f.shown()
+                    && shown.last() != Some(&pair)
+                {
+                    shown.push(pair);
+                }
+                if ticks.len() < fx.frames() as usize {
+                    ticks.push(Instant::now());
+                }
+                std::thread::sleep(fx.delay());
+            }
+            let mut gaps: Vec<_> = ticks
+                .windows(2)
+                .map(|p| p[1].duration_since(p[0]).as_secs_f64() * 1e3)
+                .collect();
+            gaps.sort_by(f64::total_cmp);
+            let summary: Vec<_> = shown
+                .windows(2)
+                // The three held diagnostic colors above are intentionally
+                // sampled for several refreshes. Only time the moving image.
+                .filter(|p| p[0].0 > 3)
+                .map(|p| (p[1].0.wrapping_sub(p[0].0), p[1].1.wrapping_sub(p[0].1)))
+                .collect();
+            let extra: u32 = summary.iter().map(|&(p, v)| v.saturating_sub(p)).sum();
+            let displayed: u32 = summary.iter().map(|v| v.0).sum();
+            let refreshes: u32 = summary.iter().map(|v| v.1).sum();
+            eprintln!(
+                "{style:?} budget={:.2}ms renders={} gap95={:.2}ms max={:.2}ms DXGI observed={displayed} refreshes={refreshes} extra_refreshes={extra}",
+                fx.frame_ms(),
+                ticks.len(),
+                gaps[gaps.len() * 95 / 100],
+                gaps[gaps.len() - 1]
+            );
+        }
+        drop(fx);
+        let after = pair()?;
+        eprintln!(
+            "{style:?} gpu={gpu} start={blank:06X?} half={half:06X?} end={end:06X?} restored={after:06X?}"
+        );
+        assert!(diff(blank) > 235, "rectangular backing left at restore");
+        assert!(diff(end) > 30 && diff(after) > 30, "lost glass");
+        assert!(diff(end).abs_diff(diff(after)) < 25, "opacity jumped");
+        if style == MotionStyle::Fade {
+            assert!(diff(half) > diff(end) + 15 && diff(half) + 15 < diff(blank));
+        }
+    }
+    Ok(())
 }
 
 struct Spring {
@@ -208,7 +307,8 @@ impl Spring {
         let (w, h) = (width(b) as usize, height(b) as usize);
         let pad = self.margin as usize;
         let stride = (w + 2 * pad) * 4;
-        let target = layer.dib.pixels();
+        let dib = layer.dib.as_mut().ok_or(E_FAIL)?;
+        let target = dib.pixels();
         let len = (h as i32 + (delta.1 * 0.77).round() as i32).max(1) as usize;
         // Bend each scanline independently. Stretch vertically more at the
         // free edge, with an inverse map that keeps both ends anchored.
@@ -226,15 +326,15 @@ impl Spring {
         // Keep the layered HWND the same size throughout. Resizing this
         // surface for each vertical wobble exposes its old rectangle in DWM.
         target[len * stride..].fill(0);
-        let (cw, ch) = layer.dib.size();
-        layer.dib.present(
+        let (cw, ch) = dib.size();
+        dib.present(
             layer.hwnd,
             at(b.left - self.margin, b.top, cw as i32, ch as i32),
         )
     }
 }
 enum Frames {
-    Zoom(Box<(Canvas, Bitmap)>),
+    Flight(Box<Flight>),
     Elastic(Spring, Vec<u8>),
 }
 pub(super) struct Effect {
@@ -243,29 +343,41 @@ pub(super) struct Effect {
     frame: Frames,
     layer: Layer,
     bounds: RECT,
-    target: Point,
     started: Instant,
     last: Option<Instant>,
+    interval: Duration,
+    next_frame: Instant,
+    frames: u32,
     resting: bool,
 }
-fn round_corners(data: &mut [u8], w: usize, h: usize, scale: f32) {
-    let r = ((8. * scale).round() as usize).min(w / 2).min(h / 2);
-    for y in 0..r {
-        for x in 0..r {
-            let d = (r as f32 - x as f32 - 0.5).hypot(r as f32 - y as f32 - 0.5);
-            let factor = (r as f32 + 0.5 - d).clamp(0., 1.);
-            for i in [
-                y * w + x,
-                (y + 1) * w - 1 - x,
-                (h - 1 - y) * w + x,
-                (h - y) * w - 1 - x,
-            ] {
-                for v in &mut data[4 * i..4 * i + 4] {
-                    *v = (*v as f32 * factor).round() as u8;
-                }
-            }
+// The frame clock follows the monitor containing the window. Round deadlines
+// from the epoch so a single slow frame cannot push every later frame back.
+fn refresh_interval(b: RECT) -> Duration {
+    unsafe {
+        let mut mi = MONITORINFOEXW::default();
+        mi.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+        let mut mode = DEVMODEW {
+            dmSize: size_of::<DEVMODEW>() as u16,
+            ..Default::default()
+        };
+        let monitor = MonitorFromRect(&b, MONITOR_DEFAULTTONEAREST);
+        if GetMonitorInfoW(monitor, &mut mi.monitorInfo).as_bool()
+            && EnumDisplaySettingsW(
+                PCWSTR(mi.szDevice.as_ptr()),
+                ENUM_CURRENT_SETTINGS,
+                &mut mode,
+            )
+            .as_bool()
+            && mode.dmDisplayFrequency >= 30
+        {
+            return Duration::from_secs_f64(1. / mode.dmDisplayFrequency.min(240) as f64);
         }
     }
+    FRAME_INTERVAL
+}
+fn next_tick(epoch: Instant, now: Instant, step: Duration) -> Instant {
+    let frames = now.saturating_duration_since(epoch).as_nanos() / step.as_nanos() + 1;
+    epoch + step * frames.min(u32::MAX as u128) as u32
 }
 fn dock_target(s: &State, d: Display, app: App) -> Point {
     let b = d.rect;
@@ -283,73 +395,77 @@ fn dock_target(s: &State, d: Display, app: App) -> Point {
     }
 }
 impl Effect {
-    fn begin(v: &mut View, d: Display, s: &mut State, art: &Art, kind: Kind) -> Result<Self> {
+    fn begin(
+        v: &mut View,
+        d: Display,
+        s: &mut State,
+        art: &Art,
+        kind: Kind,
+        device: &mut crate::paint::LauncherDevice,
+    ) -> Result<Self> {
         let app = v.role.client().ok_or_else(|| Error::from(E_INVALIDARG))?;
         let b = v.rc;
         let (w, h) = (width(b), height(b));
         if w < 32 || h < 32 || w as i64 * h as i64 > 8_500_000 {
             return Err(E_INVALIDARG.into());
         }
-        let margin = if kind == Jelly {
-            ((58. * v.scale) as i32).clamp(12, 112).min(h / 3)
-        } else {
-            (w.max(h) / 70 + 12).max(18)
-        };
-        let (cw, ch) = (w + 2 * margin, h + 2 * margin);
         let target = dock_target(s, d, app);
-        let c = Canvas::new(None, cw as u32, ch as u32)?;
-        let mut gpu = View::art_for(v.role, art, &c)?;
-        if app == Preview
-            && let Some((key, img)) = &art.photo_src
-        {
-            gpu.photo = Some((key.clone(), img.upload(&c)?));
-        }
-        v.context(s, d);
-        c.begin(s.scale);
-        ui::scene(s, &c, &gpu, ui::Scene::Client(app));
-        v.finish(s);
-        c.end()?;
-        drop(gpu);
-        let mut source = vec![0u8; w as usize * h as usize * 4];
-        c.copy_region(&mut source, w, h, w)?;
-        round_corners(&mut source, w as usize, h as usize, v.scale);
-        let frame = if kind == Jelly {
-            Frames::Elastic(Spring::new(b, s, margin), source)
+        let (frame, mut layer) = if kind == Jelly {
+            let margin = ((58. * v.scale) as i32).clamp(12, 112).min(h / 3);
+            let layer = Layer::new(at(0, 0, w + margin * 2, h + margin * 2), kind, false)?;
+            let source = flight::software_snapshot(v, d, s, art)?;
+            (Frames::Elastic(Spring::new(b, s, margin), source), layer)
         } else {
-            let img = c.upload(w as u32, h as u32, &source)?;
-            Frames::Zoom(Box::new((c, img)))
+            let (flight, layer) = Flight::new(v, d, s, art, kind, target, device)?;
+            (Frames::Flight(Box::new(flight)), layer)
         };
-        let mut layer = Layer::new(cw, ch, kind)?;
         if matches!(kind, Open | Restore) {
             layer.cover(v.hwnd)?;
         }
+        let interval = refresh_interval(b);
+        let started = Instant::now();
         Ok(Self {
             client: v.hwnd,
             kind,
             layer,
             frame,
             bounds: b,
-            target,
-            started: Instant::now(),
+            started,
             last: None,
+            next_frame: started,
+            interval,
+            frames: 0,
             resting: false,
         })
+    }
+    pub(super) fn delay(&self) -> Duration {
+        self.next_frame.saturating_duration_since(Instant::now())
+    }
+    pub(super) fn frames(&self) -> u32 {
+        self.frames
+    }
+    pub(super) fn accelerated(&self) -> bool {
+        self.layer.dib.is_none()
+    }
+    pub(super) fn frame_ms(&self) -> f32 {
+        self.interval.as_secs_f32() * 1000.
     }
     pub(super) fn moving(&self) -> bool {
         !self.resting
     }
     fn render(&mut self, s: &State, current: Option<RECT>, held: bool) -> Result<bool> {
         let now = Instant::now();
-        if !self.resting
-            && self
-                .last
-                .is_some_and(|t| now.duration_since(t) < Duration::from_millis(15))
-        {
+        if self.last.is_some() && !self.resting && now < self.next_frame {
             return Ok(true);
         }
+        if self.last.is_none() {
+            // Initial window creation and the first paint are outside the clock.
+            self.started = now;
+        }
         self.last = Some(now);
+        self.next_frame = next_tick(self.started, now, self.interval);
+        self.frames += 1;
         let b = self.bounds;
-        let (w, h) = (width(b) as f32, height(b) as f32);
         match &mut self.frame {
             Frames::Elastic(spring, source) => {
                 let Some(rc) = current else { return Ok(false) };
@@ -373,63 +489,15 @@ impl Effect {
                     return Ok(false);
                 }
             }
-            Frames::Zoom(pair) => {
-                let forward = matches!(self.kind, Open | Restore);
-                if forward && current != Some(b) {
+            Frames::Flight(flight) => {
+                if matches!(self.kind, Open | Restore) && current != Some(b) {
                     return Ok(false);
                 }
-                let to_dock = matches!(self.kind, Fold | Restore);
-                let duration = s.duration()
-                    * if to_dock {
-                        1.0
-                    } else if forward {
-                        0.81
-                    } else {
-                        0.56
-                    };
-                let t = now.duration_since(self.started).as_secs_f32() / duration;
+                let t = now.duration_since(self.started).as_secs_f32() / flight.duration;
                 if t >= 1. {
                     return Ok(false);
                 }
-                let amount = match self.kind {
-                    Open => s.plugins.sample(2, 0, t),
-                    Close => 1. - s.plugins.sample(2, 1, t),
-                    Restore => s.plugins.sample(2, 2, t),
-                    _ => 1. - s.plugins.sample(2, 2, t),
-                };
-                let opacity = s.plugins.sample(2, 3, if forward { t } else { 1. - t });
-                let scale = lerp(if to_dock { 0.085 } else { 0.84 }, 1., amount);
-                let mid = pt(
-                    (b.left + b.right) as f32 * 0.5,
-                    (b.top + b.bottom) as f32 * 0.5,
-                );
-                let end = if to_dock {
-                    self.target
-                } else {
-                    pt(mid.x, mid.y + 18.)
-                };
-                let x = lerp(end.x, mid.x, amount);
-                let y = lerp(end.y, mid.y, amount)
-                    - if to_dock {
-                        64. * amount * (1. - amount)
-                    } else {
-                        0.
-                    };
-                let (ww, hh) = (w * scale, h * scale);
-                let area = r(9., 8., ww, hh);
-                let (c, img) = pair.as_ref();
-                c.begin_frame(1.);
-                c.clear_alpha();
-                c.shadow(area, 7. * scale, 8., 2., 0.20 * opacity);
-                c.bitmap(img, area, None, opacity);
-                c.end()?;
-                let rc = at(
-                    (x - ww * 0.5 - 9.).round() as i32,
-                    (y - hh * 0.5 - 8.).round() as i32,
-                    ww.ceil() as i32 + 18,
-                    hh.ceil() as i32 + 18,
-                );
-                self.layer.dib.paint(self.layer.hwnd, c, rc)?;
+                flight.paint(&mut self.layer, s, self.kind, t)?;
             }
         }
         self.layer.reveal()?;
@@ -440,10 +508,22 @@ impl Effect {
 impl Session {
     pub(super) fn begin_motion(&mut self, idx: usize, kind: Kind) {
         self.motion.take();
+        let display = self.views[idx].display;
+        if let Some(dock) = self.which(Dock, display) {
+            self.views[dock].dock_context(&mut self.host.state);
+        }
         let v = &mut self.views[idx];
         let d = self.screens[v.display];
         // Allocation and composition failures degrade to a normal HWND.
-        self.motion = Effect::begin(v, d, &mut self.host.state, &self.host.art, kind).ok();
+        self.motion = Effect::begin(
+            v,
+            d,
+            &mut self.host.state,
+            &self.host.art,
+            kind,
+            &mut self.graphics,
+        )
+        .ok();
     }
     pub(super) fn animate_clients(&mut self) {
         let s = &self.host.state;
@@ -523,7 +603,7 @@ impl Session {
             .is_some_and(|d| d.hwnd == fx.client && d.edges == 0);
         if !fx.render(&self.host.state, rc, held).unwrap_or(false) {
             let client = fx.client;
-            let covered = fx.layer.clipped.is_some() || fx.layer.cloaked.is_some();
+            let covered = fx.layer.cloaked.is_some();
             self.motion.take();
             if covered && let Some(v) = self.views.iter_mut().find(|v| v.hwnd == client) {
                 v.render = true;
@@ -536,14 +616,20 @@ impl Session {
 // Exercised only by --shell-check --fx-test with real, hidden windows.
 impl Effect {
     pub(super) fn drag_layer(&self) -> (HWND, (u32, u32)) {
-        (self.layer.hwnd, self.layer.dib.size())
+        (
+            self.layer.hwnd,
+            self.layer.dib.as_ref().map_or((0, 0), Dib::size),
+        )
     }
     pub(super) fn kind(&self) -> Kind {
         self.kind
     }
     pub(super) fn save_frame(&mut self, path: &Path) -> TestResult {
-        let (w, h) = self.layer.dib.size();
-        let mut bytes = self.layer.dib.pixels().to_vec();
+        let Some(dib) = self.layer.dib.as_mut() else {
+            return Ok(());
+        };
+        let (w, h) = dib.size();
+        let mut bytes = dib.pixels().to_vec();
         for p in bytes.as_chunks_mut::<4>().0 {
             p.swap(0, 2);
         }
@@ -555,12 +641,15 @@ impl Effect {
 mod tests {
     use super::*;
     #[test]
-    fn rounded_corners_preserve_interior() {
-        let mut bytes = vec![255; 48 * 36 * 4];
-        round_corners(&mut bytes, 48, 36, 1.);
-        assert_eq!(&bytes[0..4], &[0; 4]);
-        assert_eq!(bytes[(48 * 18 + 24) * 4 + 3], 255);
-        assert_eq!(&bytes[bytes.len() - 4..], &[0; 4]);
+    fn frame_deadlines_never_drift() {
+        let epoch = Instant::now();
+        for hz in [60., 90., 120., 144., 165., 240.] {
+            let step = Duration::from_secs_f64(1. / hz);
+            for i in 0..100 {
+                let late = epoch + step * i + step / 3;
+                assert_eq!(next_tick(epoch, late, step), epoch + step * (i + 1));
+            }
+        }
     }
     #[test]
     fn spring_rests_without_a_timer() {
