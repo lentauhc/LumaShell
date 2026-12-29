@@ -414,7 +414,7 @@ impl Backdrop {
         }
     }
 
-    pub(super) fn apply(self, hwnd: HWND, old: Self) -> bool {
+    fn apply(self, hwnd: HWND, old: Self) -> bool {
         // DWM composites the actual windows below us. No screenshots, window
         // enumeration or polling, even if the background is playing video.
         unsafe {
@@ -1072,7 +1072,7 @@ mod tests {
         d.apply(&mut s);
         let app = if matches!(
             std::env::var("LUMA_TEST_VIEW").as_deref(),
-            Ok("settings" | "timing")
+            Ok("settings" | "timing" | "frost-settings")
         ) {
             Settings
         } else {
@@ -1083,6 +1083,12 @@ mod tests {
         let mut v = View::create(Client(app), 0, d, &s, &art, &mut Default::default())?;
         let h = v.hwnd;
         let b = v.rc;
+        let stripes = matches!(
+            std::env::var("LUMA_TEST_VIEW").as_deref(),
+            Ok("frost" | "frost-settings")
+        );
+        let pad = if stripes { 64 } else { 0 };
+        let bg_rect = at(b.left - pad, b.top, width(b) + 2 * pad, height(b) + 2 * pad);
         unsafe {
             let flags = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
             SetWindowLongPtrW(h, GWL_EXSTYLE, flags.0 as isize);
@@ -1091,16 +1097,16 @@ mod tests {
                 PANEL_CLASS,
                 w!(""),
                 WS_POPUP,
-                b.left,
-                b.top,
-                width(b),
-                height(b),
+                bg_rect.left,
+                bg_rect.top,
+                width(bg_rect),
+                height(bg_rect),
                 None,
                 None,
                 Some(GetModuleHandleW(None)?.into()),
                 None,
             )?;
-            let patch = Canvas::shell(bg, width(b) as u32, height(b) as u32)?;
+            let patch = Canvas::shell(bg, width(bg_rect) as u32, height(bg_rect) as u32)?;
             for hwnd in [bg, h] {
                 SetWindowPos(
                     hwnd,
@@ -1112,20 +1118,28 @@ mod tests {
                     SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOMOVE | SWP_SHOWWINDOW,
                 )?;
             }
-            let stripes = std::env::var("LUMA_TEST_VIEW").as_deref() == Ok("frost");
             let sample = |color| -> Result<u32> {
                 patch.begin(1.);
-                patch.rect(r(0., 0., width(b) as f32, height(b) as f32), rgb(color));
-                if stripes && color != 0x00ff00 {
-                    for x in (0..width(b)).step_by(8) {
+                patch.rect(
+                    r(0., 0., width(bg_rect) as f32, height(bg_rect) as f32),
+                    rgb(color),
+                );
+                if stripes && matches!(color, 0xff0000 | 0x0000ff) {
+                    for x in (0..width(bg_rect)).step_by(8) {
                         patch.rect(
-                            r(x as f32 + 4., 0., 4., height(b) as f32),
+                            r(x as f32 + 4., 0., 4., height(bg_rect) as f32),
                             rgb(color ^ 0xff00ff),
                         );
                     }
                 }
                 patch.end()?;
                 for _ in 0..if stripes { 12 } else { 5 } {
+                    if stripes {
+                        let mut msg = MSG::default();
+                        while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                            let _ = DispatchMessageW(&msg);
+                        }
+                    }
                     DwmFlush()?;
                 }
                 let dc = GetDC(None);

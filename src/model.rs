@@ -233,6 +233,7 @@ pub enum Toggle {
     Edge,
     Global,
     MusicWidget,
+    LockWidgets,
     Widget(usize),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

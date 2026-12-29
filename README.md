@@ -1,16 +1,16 @@
-# Luma Shell 2.4.4
+# Luma Shell 2.4.5
 
-В 2.4.4 появился [музыкальный виджет с восемью стилями](https://github.com/lentauhc/LumaShell/releases/download/v2.4.4/MusicWidgets.png). В Windows матовое стекло в окнах Luma сохраняется при перетаскивании с Jelly Windows.
+В 2.4.5 можно зафиксировать все виджеты, включая [музыкальный плеер](https://github.com/lentauhc/LumaShell/releases/download/v2.4.5/MusicWidgets.png). В Windows исправлены прямоугольные поля вокруг матового окна при перетаскивании с Jelly Windows.
 
-**Windows x64** · [Скачать Luma Shell 2.4.4](https://github.com/lentauhc/LumaShell/releases/download/v2.4.4/LumaShell-Windows-x64.zip) · [Все файлы версии](https://github.com/lentauhc/LumaShell/releases/tag/v2.4.4)
+**Windows x64** · [Скачать Luma Shell 2.4.5](https://github.com/lentauhc/LumaShell/releases/download/v2.4.5/LumaShell-Windows-x64.zip) · [Все файлы версии](https://github.com/lentauhc/LumaShell/releases/tag/v2.4.5)
 
 [Liquid Glass и настройки панелей](GLASS.md) · [Установка в Linux](LINUX.md)
 
-[Скачать Liquid Glass для Windows и Linux](https://github.com/lentauhc/LumaShell/releases/download/v2.4.4/LumaGlass.luma) · [Посмотреть оформление](https://github.com/lentauhc/LumaShell/releases/download/v2.4.4/LiquidGlass.png)
+[Скачать Liquid Glass для Windows и Linux](https://github.com/lentauhc/LumaShell/releases/download/v2.4.5/LumaGlass.luma) · [Посмотреть оформление](https://github.com/lentauhc/LumaShell/releases/download/v2.4.5/LiquidGlass.png)
 
-**Linux x86_64** · [Mint (.deb)](https://github.com/lentauhc/LumaShell/releases/download/linux-v2.4.4/luma-shell_2.4.4-1_amd64.deb) · [Arch и CachyOS (.pkg.tar.zst)](https://github.com/lentauhc/LumaShell/releases/download/linux-v2.4.4/luma-shell-2.4.4-1-x86_64.pkg.tar.zst) · [Архив](https://github.com/lentauhc/LumaShell/releases/download/linux-v2.4.4/LumaShell-2.4.4-linux-x86_64.tar.gz) · [Установка и возможности Linux](LINUX.md)
+**Linux x86_64** · [Mint (.deb)](https://github.com/lentauhc/LumaShell/releases/download/linux-v2.4.5/luma-shell_2.4.5-1_amd64.deb) · [Arch и CachyOS (.pkg.tar.zst)](https://github.com/lentauhc/LumaShell/releases/download/linux-v2.4.5/luma-shell-2.4.5-1-x86_64.pkg.tar.zst) · [Архив](https://github.com/lentauhc/LumaShell/releases/download/linux-v2.4.5/LumaShell-2.4.5-linux-x86_64.tar.gz) · [Установка и возможности Linux](LINUX.md)
 
-Для отдельного рабочего стола после установки пакета выберите **Luma Shell (X11)** на экране входа. Обычный сеанс можно выбрать при следующем входе. [Все файлы Linux и плагины](https://github.com/lentauhc/LumaShell/releases/tag/linux-v2.4.4).
+Для отдельного рабочего стола после установки пакета выберите **Luma Shell (X11)** на экране входа. Обычный сеанс можно выбрать при следующем входе. [Все файлы Linux и плагины](https://github.com/lentauhc/LumaShell/releases/tag/linux-v2.4.5).
 
 ## Windows x64
 
@@ -22,7 +22,7 @@ Luma Shell меняет рабочий стол Windows и добавляет с
 
 Запускайте **LumaShell.exe** из распакованной папки под своей учётной записью. Старый Luma.exe относится к первой версии. Закройте его перед запуском новой. Права администратора не требуются.
 
-Если раньше перетаскивание значка выключило синхронизацию, закройте старую версию и один раз откройте **Запустить с синхронизацией.cmd** из папки 2.4.4. Файл запускает `LumaShell.exe --sync-pins`. Существующий порядок в Dock сохранится. Можно также включить оба переключателя в разделе «Рабочий стол и Dock».
+Если раньше перетаскивание значка выключило синхронизацию, закройте старую версию и один раз откройте **Запустить с синхронизацией.cmd** из папки 2.4.5. Файл запускает `LumaShell.exe --sync-pins`. Существующий порядок в Dock сохранится. Можно также включить оба переключателя в разделе «Рабочий стол и Dock».
 
 Закрепляйте приложения через контекстное меню Launchpad или Dock. Finder показывает папки из «Быстрого доступа» Проводника. [Подробнее о синхронизации и восстановлении](GLASS.md#закрепления-в-windows).
 
@@ -52,6 +52,10 @@ Luma Shell меняет рабочий стол Windows и добавляет с
 - В настройках «Оболочка» доступны интеграция с папками и запуск при входе в Windows. Перед включением автозапуска оставьте папку программы на постоянном месте.
 - При работе DockTaskbar можно отдельно включить временное скрытие его панелей. Luma оставляет другие программы запущенными. Параллельное воспроизведение в Wallpaper Engine может увеличить нагрузку.
 
+## Как закрепить виджеты
+
+В **Системных настройках → Виджеты** включите **Зафиксировать виджеты**. Перетаскивание и сброс позиций станут недоступны для всех виджетов на всех экранах. Их по-прежнему можно открывать щелчком, а у плеера работают кнопки и ползунки. Чтобы переставить виджеты, выключите переключатель. Выбор сохраняется после перезапуска.
+
 ## Музыка на рабочем столе
 
 Откройте **Системные настройки → Виджеты**, включите **Музыка на рабочем столе** и выберите миниатюру. Доступны «Стекло», «Капсула», «Студия», «Альбом», «Мини», «Винил», «Сияние» и «Бумага». Виджет встроен в Luma и работает без плагинов.
@@ -80,7 +84,7 @@ Luma Shell меняет рабочий стол Windows и добавляет с
 
 ## Плагины
 
-Откройте Win + I и выберите «Плагины». Для Liquid Glass скачайте [LumaGlass.luma](https://github.com/lentauhc/LumaShell/releases/download/v2.4.4/LumaGlass.luma) и нажмите «Из файла…» или «Применить». Для остальных плагинов выберите «Скачать», затем «Применить». Отключить плагин можно там же. В основной архив не входят исполняемые файлы плагинов. Luma сверяет SHA-256 каждой загрузки со значением из сборки и хранит файлы в `%LOCALAPPDATA%\LumaDesktop\plugins` по версиям плагинов. Уже установленные Tray и Animations продолжают работать из папки `v2.2.0`.
+Откройте Win + I и выберите «Плагины». Для Liquid Glass скачайте [LumaGlass.luma](https://github.com/lentauhc/LumaShell/releases/download/v2.4.5/LumaGlass.luma) и нажмите «Из файла…» или «Применить». Для остальных плагинов выберите «Скачать», затем «Применить». Отключить плагин можно там же. В основной архив не входят исполняемые файлы плагинов. Luma сверяет SHA-256 каждой загрузки со значением из сборки и хранит файлы в `%LOCALAPPDATA%\LumaDesktop\plugins` по версиям плагинов. Уже установленные Tray и Animations продолжают работать из папки `v2.2.0`.
 
 - **Tray** добавляет кнопку «•••» в верхнюю панель. Она открывает меню Luma с доступными кнопками области уведомлений Windows. Пункт «Показать скрытые значки» открывает системное окно с настоящими значками и их контекстными меню. Набор кнопок зависит от версии Проводника и поддержки Windows UI Automation.
 - **Animations** позволяет зажать левую кнопку мыши и провести по сетке Launchpad влево или вправо. Колёсико и точки переключения страниц продолжают работать. Доступны три скорости и отдельные переключатели перелистывания, открытия Launchpad и увеличения значков рабочего стола. Общая настройка анимаций интерфейса должна быть включена.

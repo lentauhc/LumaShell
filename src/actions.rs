@@ -549,6 +549,7 @@ impl State {
             Toggle::Edge => &mut f.edge_bars,
             Toggle::Global => &mut f.hotkeys,
             Toggle::MusicWidget => &mut f.music_widget,
+            Toggle::LockWidgets => &mut f.widgets_locked,
             Toggle::Widget(i) => &mut f.widgets[i],
         };
         *value = !*value;
@@ -823,6 +824,9 @@ impl State {
                 }
             }
             Act::ResetWidgets => {
+                if self.pref.widgets_locked {
+                    return;
+                }
                 self.pref.widget_pos = [None; 4];
                 self.pref.music_pos = None;
                 self.effects.push(Effect::DesktopChanged);

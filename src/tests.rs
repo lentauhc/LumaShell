@@ -1703,3 +1703,81 @@ fn glass_surfaces_render_and_use_correct_hit_targets() {
     s.pref.theme = 0;
     assert!(paint(&mut s) == old);
 }
+
+#[test]
+fn widget_lock_keeps_positions_and_player_controls() {
+    use crate::now_playing::{MUSIC_WIDGET, Transport};
+    let q = Surface::new(1400, 900);
+    let mut s = fixture();
+    s.resize(1400, 900);
+    s.pref.widgets = [true; 4];
+    s.pref.music_widget = true;
+    s.pref.music_pos = Some([0.65, 0.72]);
+    s.pref.widget_pos[0] = Some([0.05, 0.]);
+    s.pref.music_style = 3;
+    s.track.available = true;
+    s.track.can_toggle = true;
+    s.track.item = 4;
+    s.track.timeline(25, 90, 1, true);
+    let original = s.pref.widget_pos;
+    let player = s.pref.music_pos;
+    s.page(Page::Widgets);
+    q.render(&mut s);
+    q.click(&mut s, Act::Toggle(Toggle::LockWidgets));
+    assert!(s.pref.widgets_locked);
+    q.click(&mut s, Act::Close(Settings));
+    s.pref = serde_json::from_slice(&serde_json::to_vec(&s.pref).unwrap()).unwrap();
+    assert!(s.pref.widgets_locked);
+    let handle = |s: &State, i| {
+        let rect = s
+            .hits
+            .iter()
+            .find(|h| h.act == Act::Widget(i))
+            .unwrap()
+            .rect;
+        pt(rect.x + 35., rect.y + 35.)
+    };
+    s.effects.clear();
+    s.dirty = None;
+    for i in 0..=MUSIC_WIDGET {
+        let p = handle(&s, i);
+        let end = pt(p.x + 29., p.y + 17.);
+        assert_eq!(s.hit(p).act, Act::Widget(i));
+        s.down(p, &q.c, false);
+        s.move_pointer(end, &q.c);
+        s.up(end);
+        assert!(s.active().is_none());
+    }
+    s.dispatch(Act::ResetWidgets, Rect::default());
+    assert_eq!(s.pref.widget_pos, original);
+    assert_eq!(s.pref.music_pos, player);
+    assert!(s.dirty.is_none());
+    q.click(&mut s, Act::Media(Transport::Toggle));
+    q.click(&mut s, Act::Slide(Slide::Seek(4)));
+    q.click(&mut s, Act::Slide(Slide::Volume));
+    assert!(
+        s.effects
+            .iter()
+            .any(|v| matches!(v, Effect::Job(Job::Media(Transport::Toggle))))
+    );
+    assert!(s.effects.iter().any(|v| matches!(
+        v,
+        Effect::Job(Job::Media(Transport::Seek { seconds: 45, .. }))
+    )));
+    assert!(s.effects.iter().any(|v| matches!(v, Effect::Sound(..))));
+    q.click(&mut s, Act::Widget(1));
+    assert_eq!(s.active(), Some(Calendar));
+    q.click(&mut s, Act::Close(Calendar));
+    s.context(handle(&s, MUSIC_WIDGET));
+    assert_eq!(s.settings.page, Page::Widgets);
+    q.render(&mut s);
+    q.click(&mut s, Act::Toggle(Toggle::LockWidgets));
+    q.click(&mut s, Act::Close(Settings));
+    assert!(!s.pref.widgets_locked);
+    let p = handle(&s, MUSIC_WIDGET);
+    let end = pt(p.x - 50., p.y - 60.);
+    s.down(p, &q.c, false);
+    s.move_pointer(end, &q.c);
+    s.up(end);
+    assert_ne!(s.pref.music_pos, player);
+}

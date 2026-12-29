@@ -30,42 +30,26 @@ struct Layer {
 }
 impl Layer {
     fn new(bounds: RECT, kind: Kind, gpu: bool) -> Result<Self> {
-        Self::window(
-            bounds,
-            kind,
-            if gpu {
+        let (w, h) = (width(bounds), height(bounds));
+        let dib = if !gpu { Some(Dib::new(w, h)?) } else { None };
+        // During entry, a fast second click must not land in the application
+        // underneath. Movement itself uses the client's existing mouse capture.
+        let mut style = WS_EX_TOOLWINDOW
+            | WS_EX_NOACTIVATE
+            | if gpu {
                 WS_EX_NOREDIRECTIONBITMAP
             } else {
                 WS_EX_LAYERED
-            },
-        )
-    }
-    fn window(bounds: RECT, kind: Kind, ex: WINDOW_EX_STYLE) -> Result<Self> {
-        let (w, h) = (width(bounds), height(bounds));
-        let dib = if ex == WS_EX_LAYERED {
-            Some(Dib::new(w, h)?)
-        } else {
-            None
-        };
-        // During entry, a fast second click must not land in the application
-        // underneath. Movement itself uses the client's existing mouse capture.
-        let frosted = ex == WINDOW_EX_STYLE(0);
-        let mut style = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | ex;
+            };
         if matches!(kind, Close | Fold) {
             style |= WS_EX_TRANSPARENT;
         }
         let hwnd = unsafe {
             CreateWindowExW(
                 style,
-                if frosted { CLIENT_CLASS } else { PANEL_CLASS },
+                PANEL_CLASS,
                 w!(""),
-                if frosted {
-                    // Use the same non-client handling as a Luma client, without
-                    // an app button, a system menu or a second focus target.
-                    WS_POPUP | WS_THICKFRAME
-                } else {
-                    WS_POPUP
-                },
+                WS_POPUP,
                 bounds.left,
                 bounds.top,
                 w,
@@ -157,7 +141,10 @@ pub(super) fn check_client_transition(
             .min((p[1] >> 16).abs_diff(p[0] >> 16))
     };
     let mut device = Default::default();
-    if std::env::var("LUMA_TEST_VIEW").as_deref() == Ok("frost") {
+    if matches!(
+        std::env::var("LUMA_TEST_VIEW").as_deref(),
+        Ok("frost" | "frost-settings")
+    ) {
         s.pref.plugins[3] = true;
         s.init_plugins();
         let clear = pair()?;
@@ -167,6 +154,8 @@ pub(super) fn check_client_transition(
             v.paint(s, d, art)?;
             let _ = pair()?;
             let before = pair()?;
+            let native = [sample(0x000000)?, sample(0x888888)?, sample(0xffffff)?];
+            let _ = pair()?;
             let mut fx = Effect::begin(v, d, s, art, Jelly, &mut device)?;
             unsafe {
                 SetWindowPos(
@@ -186,8 +175,80 @@ pub(super) fn check_client_transition(
             };
             spring.render(source, &mut fx.layer, v.rc, (-8., 7.))?;
             let bent = pair()?;
+            let live = [sample(0x000000)?, sample(0x888888)?, sample(0xffffff)?];
+            eprintln!("margin tones {theme} still={native:x?} jelly={live:x?}");
+            let b = v.rc;
+            // A solid background alone cannot reveal a blur extending into
+            // the margins. Check high-contrast stripes just off both sides
+            // and underneath, including space exposed by a reverse bend.
+            for delta in [(-30., 22.), (26., -24.), (0., 0.), (-8., 7.)] {
+                spring.render(source, &mut fx.layer, b, delta)?;
+                let _ = sample(0xff0000)?;
+                let rows = spring.rows(delta);
+                let bottom = b.top + rows.len() as i32;
+                let dc = unsafe { GetDC(None) };
+                let mut points = Vec::new();
+                for (y, (x, _)) in rows.enumerate().step_by(37) {
+                    let x = b.left + x as i32 - spring.margin;
+                    points.extend([
+                        (x - 2, b.top + y as i32),
+                        (x + width(b) + 1, b.top + y as i32),
+                    ]);
+                }
+                for x in (b.left..b.right).step_by(39) {
+                    points.push((x, bottom + 2));
+                }
+                let mismatches: Vec<_> = points
+                    .into_iter()
+                    .filter_map(|(x, y)| {
+                        let expected = if (x - b.left).rem_euclid(8) < 4 {
+                            0xff
+                        } else {
+                            0xff0000
+                        };
+                        let color = unsafe { GetPixel(dc, x, y) }.0;
+                        (color != expected).then_some((x - b.left, y - b.top, color))
+                    })
+                    .collect();
+                unsafe {
+                    ReleaseDC(None, dc);
+                }
+                assert!(
+                    mismatches.is_empty(),
+                    "Jelly spill {delta:?} {mismatches:x?}"
+                );
+            }
             let _ = sample(0x00ff00)?;
             let green = sample(0x00ff00)?;
+            let outside = unsafe {
+                let dc = GetDC(None);
+                let edges = [
+                    (b.left - 24, b.top + 60),
+                    (b.right + 24, b.bottom - 20),
+                    (b.left + 90, b.bottom + 30),
+                    (b.right - 60, b.bottom + 62),
+                    (b.right + 12, b.top + 12),
+                ];
+                let p = edges.map(|(x, y)| GetPixel(dc, x, y).0);
+                ReleaseDC(None, dc);
+                p
+            };
+            eprintln!("margin {theme}: {outside:x?}");
+            let mut submit = Vec::with_capacity(44);
+            for i in 0..44 {
+                let t = i as f32 * 0.3;
+                let start = Instant::now();
+                spring.render(source, &mut fx.layer, b, (t.sin() * 32., t.cos() * 24.))?;
+                submit.push(start.elapsed().as_micros());
+                unsafe {
+                    DwmFlush()?;
+                }
+            }
+            submit.sort_unstable();
+            eprintln!(
+                "frost {theme} frame submission in us p50={} p95={} max={}",
+                submit[22], submit[41], submit[43]
+            );
             drop(fx);
             let _ = sample(0xff0000)?;
             let after = pair()?;
@@ -208,6 +269,10 @@ pub(super) fn check_client_transition(
                     "lost Frosted during Jelly"
                 );
             }
+            assert!(
+                outside.iter().all(|&p| p == 0x00ff00),
+                "Jelly painted outside its silhouette"
+            );
         }
         s.pref.style.finish = 0;
         return Ok(());
@@ -510,9 +575,9 @@ impl Effect {
             let margin = ((58. * v.scale) as i32).clamp(12, 112).min(h / 3);
             let bounds = at(b.left - margin, b.top, w + margin * 2, h + margin * 2);
             let pixels = flight::software_snapshot(v, d, s, art)?;
-            let (layer, source) = if let glass @ Backdrop::Frosted(_) = Backdrop::for_client(s) {
-                let layer = Layer::window(bounds, kind, WINDOW_EX_STYLE(0))?;
-                let surface = frost::Frost::new(layer.hwnd, bounds, glass, b, &pixels)?;
+            let (layer, source) = if let Backdrop::Frosted(dark) = Backdrop::for_client(s) {
+                let layer = Layer::new(bounds, kind, true)?;
+                let surface = frost::Frost::new(layer.hwnd, bounds, dark, b, &pixels, device)?;
                 (layer, ElasticImage::Glass(Box::new(surface)))
             } else {
                 (

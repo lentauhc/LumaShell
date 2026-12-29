@@ -15,10 +15,32 @@ use windows::Win32::{
 // transient. Reuse the desktop's device if its render target exposes one.
 // Own this on Session, so COM objects are released before OleUninitialize.
 #[derive(Default)]
-pub struct LauncherDevice(Option<ID3D11Device>);
+pub struct LauncherDevice {
+    gpu: Option<ID3D11Device>,
+    dispatcher: Option<windows::System::DispatcherQueueController>,
+}
+impl Drop for LauncherDevice {
+    fn drop(&mut self) {
+        if let Some(queue) = self.dispatcher.take() {
+            let _ = queue.ShutdownQueueAsync();
+        }
+    }
+}
 impl LauncherDevice {
+    pub(crate) fn ensure_dispatcher(&mut self) -> Result<()> {
+        use windows::{System::DispatcherQueue, Win32::System::WinRT::*};
+        if self.dispatcher.is_none() && DispatcherQueue::GetForCurrentThread().is_err() {
+            let options = DispatcherQueueOptions {
+                dwSize: std::mem::size_of::<DispatcherQueueOptions>() as _,
+                threadType: DQTYPE_THREAD_CURRENT,
+                apartmentType: DQTAT_COM_NONE,
+            };
+            self.dispatcher = Some(unsafe { CreateDispatcherQueueController(options)? });
+        }
+        Ok(())
+    }
     pub fn trim(&self) {
-        if let Some(device) = &self.0
+        if let Some(device) = &self.gpu
             && let Ok(dxgi) = device.cast::<IDXGIDevice3>()
         {
             unsafe { dxgi.Trim() }
@@ -33,14 +55,14 @@ impl LauncherDevice {
                 .cast::<ID2D1Device2>()?
                 .GetDxgiDevice()?
                 .cast()?;
-            self.0 = Some(gpu);
+            self.gpu = Some(gpu);
             Ok(())
         }
     }
 
-    fn device(&mut self) -> Result<ID3D11Device> {
+    pub(crate) fn device(&mut self) -> Result<ID3D11Device> {
         unsafe {
-            if let Some(d) = self.0.clone()
+            if let Some(d) = self.gpu.clone()
                 && d.GetDeviceRemovedReason().is_ok()
             {
                 return Ok(d);
@@ -60,7 +82,7 @@ impl LauncherDevice {
             let gpu = gpu.ok_or(E_FAIL)?;
             let dxgi: IDXGIDevice1 = gpu.cast()?;
             let _ = dxgi.SetMaximumFrameLatency(1);
-            self.0 = Some(gpu.clone());
+            self.gpu = Some(gpu.clone());
             Ok(gpu)
         }
     }

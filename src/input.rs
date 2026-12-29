@@ -106,6 +106,11 @@ impl State {
                     self.drag_selection(idx, false);
                 }
                 Act::Widget(i) if dragged => {
+                    // Still count the gesture as a drag so mouse-up cannot
+                    // launch an application when the layout is locked.
+                    if self.pref.widgets_locked {
+                        return false;
+                    }
                     let area = self.work_area().inset(12.);
                     let pos = if i == crate::now_playing::MUSIC_WIDGET {
                         &mut self.pref.music_pos
@@ -331,7 +336,7 @@ impl State {
                 return;
             }
             Act::Resize(_, _) | Act::Board | Act::Scroll(_) => return,
-            Act::Widget(_) if press.dragged => return,
+            Act::Widget(_) if press.dragged || press.p.distance(p) >= 4. => return,
             Act::File(FilesCmd::Desk(i))
                 if self.shell && (press.dragged || press.p.distance(p) >= 4.) =>
             {

@@ -1415,11 +1415,18 @@ impl Rows<'_, '_> {
                 );
             }
             Page::Widgets => {
-                self.toggles(&[(
-                    t("Музыка на рабочем столе", "Music on desktop"),
-                    Toggle::MusicWidget,
-                    f.music_widget,
-                )]);
+                self.toggles(&[
+                    (
+                        t("Зафиксировать виджеты", "Lock widget positions"),
+                        Toggle::LockWidgets,
+                        f.widgets_locked,
+                    ),
+                    (
+                        t("Музыка на рабочем столе", "Music on desktop"),
+                        Toggle::MusicWidget,
+                        f.music_widget,
+                    ),
+                ]);
                 self.section(t("Стиль плеера", "Player style"));
                 let cell = (self.w - 12.) * 0.5;
                 for (i, &(ru, en, w, h)) in crate::now_playing::STYLES.iter().enumerate() {
@@ -1480,15 +1487,21 @@ impl Rows<'_, '_> {
                     u.switch(z.sub(z.w - 59., 176., 52., 44.), act, f.widgets[i]);
                 }
                 self.y += 470.;
-                self.note(t("Перетаскивайте виджеты по рабочему столу. Щелчок открывает приложение, правый клик возвращает к настройкам.","Drag widgets on the desktop. Click one to open its app or right-click for settings."));
-                let b = self.group(1);
-                self.action(
-                    b,
-                    0,
-                    t("Сбросить позиции виджетов", "Reset widget positions"),
-                    "",
-                    Act::ResetWidgets,
-                );
+                if f.widgets_locked {
+                    self.note(t("Положение всех виджетов зафиксировано. Щелчки и кнопки плеера по-прежнему работают.","Widget positions are locked. Clicks and playback controls still work."));
+                } else {
+                    self.note(t("Перетаскивайте виджеты по рабочему столу. Щелчок открывает приложение, правый клик возвращает к настройкам.","Drag widgets on the desktop. Click one to open its app or right-click for settings."));
+                }
+                if !f.widgets_locked {
+                    let b = self.group(1);
+                    self.action(
+                        b,
+                        0,
+                        t("Сбросить позиции виджетов", "Reset widget positions"),
+                        "",
+                        Act::ResetWidgets,
+                    );
+                }
             }
             Page::Dock => self.dock(),
             Page::Wallpaper => self.wallpaper(),

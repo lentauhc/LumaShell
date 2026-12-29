@@ -1,50 +1,150 @@
-//! A layered bitmap contains the client paint, but no compositor backdrop.
-//! Use the same DWM material as the stationary client on a regular alpha
-//! surface. Both the bitmap and the glass clip follow the same bent rows.
+//! The acrylic window attribute covers the whole HWND, including the
+//! transparent margins Jelly reserves for motion. Apply the host backdrop
+//! only to occupied bands. Glass and client share one compositor
+//! transaction, including vertical stretching and rounded corners.
 use super::*;
-use crate::paint::Bitmap;
+use windows::{
+    Graphics::{
+        DirectX::{DirectXAlphaMode, DirectXPixelFormat},
+        SizeInt32,
+    },
+    UI::Composition::{
+        CompositionBackdropBrush, Core::CompositorController, Desktop::DesktopWindowTarget,
+        SpriteVisual, VisualCollection,
+    },
+    Win32::{
+        Graphics::{
+            Direct2D::{Common::*, *},
+            Dxgi::{Common::DXGI_FORMAT_B8G8R8A8_UNORM, IDXGIDevice},
+        },
+        System::WinRT::Composition::{
+            ICompositionDrawingSurfaceInterop, ICompositorDesktopInterop, ICompositorInterop,
+        },
+    },
+    core::Interface,
+};
+use windows_numerics::{Matrix3x2, Vector3};
 
 pub(super) struct Frost {
-    image: Bitmap,
-    canvas: Canvas,
-    glass: Option<Backdrop>,
-    edges: Vec<(i32, i32)>,
-    bands: Vec<RECT>,
+    controller: CompositorController,
+    target: DesktopWindowTarget,
+    layers: VisualCollection,
+    backdrop: CompositionBackdropBrush,
+    bands: Vec<SpriteVisual>,
+    paint: ICompositionDrawingSurfaceInterop,
+    image: ID2D1Bitmap1,
+    tint: ID2D1SolidColorBrush,
+    edges: Vec<(usize, usize)>,
     last: (i32, i32),
+}
+
+fn update(
+    surface: &ICompositionDrawingSurfaceInterop,
+    paint: impl FnOnce(&ID2D1DeviceContext),
+) -> Result<()> {
+    unsafe {
+        let mut offset = POINT::default();
+        let dc: ID2D1DeviceContext = surface.BeginDraw(None, &mut offset)?;
+        dc.SetDpi(96., 96.);
+        dc.SetTransform(&Matrix3x2::translation(offset.x as f32, offset.y as f32));
+        dc.SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+        dc.Clear(None);
+        paint(&dc);
+        surface.EndDraw()
+    }
 }
 
 impl Frost {
     pub(super) fn new(
         hwnd: HWND,
         bounds: RECT,
-        glass: Backdrop,
+        dark: bool,
         b: RECT,
         pixels: &[u8],
+        device: &mut crate::paint::LauncherDevice,
     ) -> Result<Self> {
-        let canvas = Canvas::client(hwnd, width(bounds) as _, height(bounds) as _)?;
-        if !canvas.supports_alpha() {
-            return Err(E_FAIL.into());
-        }
-        let w = width(b) as usize;
-        let image = canvas.upload(w as _, height(b) as _, pixels)?;
-        // Retain the antialiased corner shape from the client's alpha mask.
-        let edges = pixels
-            .chunks_exact(w * 4)
-            .map(|line| {
-                let px = line.as_chunks::<4>().0;
-                let left = px.iter().position(|p| p[3] > 0).unwrap_or(0);
-                let right = px.iter().rposition(|p| p[3] > 0).map_or(w, |n| n + 1);
-                (left as i32, right as i32)
+        unsafe {
+            let on = BOOL(1);
+            DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_USE_HOSTBACKDROPBRUSH,
+                (&on as *const BOOL).cast(),
+                4,
+            )?;
+            device.ensure_dispatcher()?;
+            let controller = CompositorController::new()?;
+            let compositor = controller.Compositor()?;
+            let desktop: ICompositorDesktopInterop = compositor.cast()?;
+            let target = desktop.CreateDesktopWindowTarget(hwnd, true)?;
+            let interop: ICompositorInterop = compositor.cast()?;
+            let dxgi: IDXGIDevice = device.device()?.cast()?;
+            let d2d = D2D1CreateDevice(&dxgi, None)?;
+            let graphics = interop.CreateGraphicsDevice(&d2d)?;
+            let size = SizeInt32 {
+                Width: width(bounds),
+                Height: height(bounds),
+            };
+            let paint = graphics.CreateDrawingSurface2(
+                size,
+                DirectXPixelFormat::B8G8R8A8UIntNormalized,
+                DirectXAlphaMode::Premultiplied,
+            )?;
+            let backdrop = compositor.CreateHostBackdropBrush()?;
+            let background = compositor.CreateContainerVisual()?;
+            let layers = background.Children()?;
+            let extent = pt(size.Width as f32, size.Height as f32).v();
+            background.SetSize(extent)?;
+
+            let front = compositor.CreateSpriteVisual()?;
+            front.SetSize(extent)?;
+            front.SetBrush(&compositor.CreateSurfaceBrushWithSurface(&paint)?)?;
+            layers.InsertAtTop(&front)?;
+            target.SetRoot(&background)?;
+            let dc = d2d.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
+            let w = width(b) as usize;
+            let image = dc.CreateBitmap(
+                D2D_SIZE_U {
+                    width: w as _,
+                    height: height(b) as _,
+                },
+                Some(pixels.as_ptr().cast()),
+                (w * 4) as _,
+                &D2D1_BITMAP_PROPERTIES1 {
+                    pixelFormat: D2D1_PIXEL_FORMAT {
+                        format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                        alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                    },
+                    dpiX: 96.,
+                    dpiY: 96.,
+                    ..Default::default()
+                },
+            )?;
+            let tint = dc.CreateSolidColorBrush(
+                &(if dark { BLACK.a(0.28) } else { WHITE.a(0.54) }).native(),
+                None,
+            )?;
+            let edges = pixels
+                .chunks_exact(w * 4)
+                .map(|row| {
+                    let px = row.as_chunks::<4>().0;
+                    let left = px.iter().position(|p| p[3] > 0).unwrap_or(0);
+                    let right = px.iter().rposition(|p| p[3] > 0).map_or(0, |x| x + 1);
+                    (left, right)
+                })
+                .collect();
+            Ok(Self {
+                controller,
+                target,
+                layers,
+                backdrop,
+                bands: Vec::with_capacity(48),
+                paint: paint.cast()?,
+                image,
+                tint,
+                edges,
+                last: (i32::MIN, i32::MIN),
             })
-            .collect();
-        Ok(Self {
-            image,
-            canvas,
-            glass: Some(glass),
-            edges,
-            bands: Vec::with_capacity(128),
-            last: (i32::MIN, i32::MIN),
-        })
+        }
     }
     pub(super) fn present(
         &mut self,
@@ -58,7 +158,7 @@ impl Frost {
             (delta.1 * 16.).round() as i32,
         );
         if key != self.last {
-            self.draw(hwnd, spring, width(b), delta)?;
+            self.draw(spring, width(b), delta)?;
             self.last = key;
         }
         unsafe {
@@ -73,108 +173,74 @@ impl Frost {
             )
         }
     }
-    fn draw(&mut self, hwnd: HWND, spring: &Spring, w: i32, delta: (f32, f32)) -> Result<()> {
-        // Reserve two RECT slots for the aligned RGNDATAHEADER.
-        const HEADER: usize = size_of::<RGNDATAHEADER>() / size_of::<RECT>();
-        const {
-            assert!(size_of::<RGNDATAHEADER>() == HEADER * size_of::<RECT>());
-        }
-        let bands = &mut self.bands;
-        bands.clear();
-        bands.resize(HEADER, RECT::default());
-        self.canvas.begin_frame(1.);
-        self.canvas.clear_alpha();
+    fn draw(&mut self, spring: &Spring, w: i32, delta: (f32, f32)) -> Result<()> {
+        // A host backdrop is a live brush. It cannot be used as the source
+        // of a CompositionMaskBrush. Share it between adjacent spans instead
+        // and keep the number of visuals bounded by the horizontal bend.
+        let mut count = 0;
         let mut rows = spring.rows(delta).enumerate().peekable();
-        let mut bounds = RECT {
-            left: i32::MAX,
-            right: 0,
-            top: 0,
-            bottom: rows.len() as i32,
-        };
         while let Some((y, (x, sy))) = rows.next() {
-            let (l, rgt) = self.edges[sy];
+            let (l, r) = self.edges[sy];
             let mut n = 1;
             while rows
                 .peek()
-                .is_some_and(|&(_, (nx, ny))| nx == x && ny == sy + n && self.edges[ny] == (l, rgt))
+                .is_some_and(|&(_, (nx, ny))| nx == x && self.edges[ny] == (l, r))
             {
                 n += 1;
                 rows.next();
             }
-            let left = x as i32 + l;
-            let right = x as i32 + rgt;
-            bounds.left = bounds.left.min(left);
-            bounds.right = bounds.right.max(right);
-            let bottom = (y + n) as i32;
-            if bands.len() > HEADER
-                && let Some(p) = bands.last_mut()
-                && p.left == left
-                && p.right == right
-            {
-                p.bottom = bottom;
-            } else {
-                bands.push(RECT {
-                    left,
-                    top: y as i32,
-                    right,
-                    bottom,
-                });
+            if r == l {
+                continue;
             }
-            self.canvas.bitmap(
-                &self.image,
-                r(x as _, y as _, w as _, n as _),
-                Some(r(0., sy as _, w as _, n as _)),
-                1.,
-            );
+            if count == self.bands.len() {
+                let v = self.controller.Compositor()?.CreateSpriteVisual()?;
+                v.SetBrush(&self.backdrop)?;
+                self.layers.InsertAtBottom(&v)?;
+                self.bands.push(v);
+            }
+            let band = &self.bands[count];
+            band.SetOffset(Vector3 {
+                X: (x + l) as _,
+                Y: y as _,
+                Z: 0.,
+            })?;
+            band.SetSize(pt((r - l) as _, n as _).v())?;
+            count += 1;
         }
-        let count = bands.len() - HEADER;
-        let header = RGNDATAHEADER {
-            dwSize: size_of::<RGNDATAHEADER>() as _,
-            iType: RDH_RECTANGLES,
-            nCount: count as _,
-            nRgnSize: (count * size_of::<RECT>()) as _,
-            rcBound: bounds,
-        };
-        unsafe {
-            // ExtCreateRegion copies the header and sorted, non-overlapping
-            // rectangles. SetWindowRgn takes ownership only on success.
-            bands.as_mut_ptr().cast::<RGNDATAHEADER>().write(header);
-            let region = ExtCreateRegion(
-                None,
-                std::mem::size_of_val(&bands[..]) as _,
-                bands.as_ptr().cast(),
-            );
-            if region.is_invalid() {
-                return Err(E_FAIL.into());
-            }
-            if SetWindowRgn(hwnd, Some(region), false) == 0 {
-                let _ = DeleteObject(region.into());
-                return Err(E_FAIL.into());
-            }
+        for band in &self.bands[count..] {
+            band.SetSize(Default::default())?;
         }
-        if let Some(glass) = self.glass.take() {
-            // This proxy never takes focus. Paint it as the active frame
-            // before enabling DWM, otherwise acrylic uses a flat tint.
-            if !TESTING.get() {
-                unsafe {
-                    SetWindowPos(
-                        hwnd,
-                        Some(HWND_TOP),
-                        0,
-                        0,
-                        0,
-                        0,
-                        SWP_NOSIZE | SWP_NOMOVE | SWP_SHOWWINDOW | SWP_NOACTIVATE,
-                    )?;
+        update(&self.paint, |dc| unsafe {
+            let mut rows = spring.rows(delta).enumerate().peekable();
+            while let Some((y, (x, sy))) = rows.next() {
+                let (l, rgt) = self.edges[sy];
+                let mut n = 1;
+                while rows.peek().is_some_and(|&(_, (nx, ny))| {
+                    nx == x && ny == sy + n && self.edges[ny] == (l, rgt)
+                }) {
+                    n += 1;
+                    rows.next();
                 }
+                let span = r((x + l) as _, y as _, (rgt - l) as _, n as _);
+                dc.FillRectangle(&span.native(), &self.tint);
+                let dst = r(x as _, y as _, w as _, n as _);
+                let src = r(0., sy as _, w as _, n as _);
+                dc.DrawBitmap(
+                    &self.image,
+                    Some(&dst.native()),
+                    1.,
+                    D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+                    Some(&src.native()),
+                    None,
+                );
             }
-            unsafe {
-                SendMessageW(hwnd, WM_NCACTIVATE, Some(WPARAM(1)), Some(LPARAM(0)));
-            }
-            if !glass.apply(hwnd, Backdrop::Opaque) {
-                return Err(E_FAIL.into());
-            }
-        }
-        self.canvas.end()
+        })?;
+        self.controller.Commit()
+    }
+}
+impl Drop for Frost {
+    fn drop(&mut self) {
+        let _ = self.target.Close();
+        let _ = self.controller.Close();
     }
 }

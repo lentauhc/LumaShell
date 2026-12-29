@@ -390,6 +390,7 @@ pub struct Prefs {
     pub list_view: bool,
     pub hidden_files: bool,
     pub widgets: [bool; 4],
+    pub widgets_locked: bool,
     pub widget_pos: [Option<[f32; 2]>; 4],
     // Separate from the four fixed-size widgets so older JSON arrays remain valid.
     pub music_widget: bool,
@@ -464,6 +465,7 @@ impl Default for Prefs {
             list_view: false,
             hidden_files: false,
             widgets: [false; 4],
+            widgets_locked: false,
             widget_pos: [None; 4],
             music_widget: false,
             music_style: 0,
