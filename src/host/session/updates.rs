@@ -28,7 +28,7 @@ impl Drop for Internet {
 }
 
 // Synchronous WinHTTP on a short-lived worker. Never block the message loop.
-pub(super) fn get(host: &str, path: &str, limit: usize) -> Option<Vec<u8>> {
+pub(crate) fn get(host: &str, path: &str, limit: usize) -> Option<Vec<u8>> {
     unsafe {
         let session = Internet::wrap(WinHttpOpen(
             w!("LumaShell"),

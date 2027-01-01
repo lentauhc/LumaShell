@@ -134,8 +134,10 @@ impl Session {
             }
             Request::Transfer(job) => run(job),
             Request::Explorer(path) => {
-                self.allow_explorer = Some((path.clone(), Instant::now()));
-                platform::invoke(&path.to_string_lossy(), &s.programs, owner)
+                if s.pref.route_folders {
+                    self.allow_explorer = Some((path.clone(), Instant::now()));
+                }
+                folder_handler::open_native(&path)
             }
             Request::Properties(path) => fileops::properties(owner, &path).is_ok(),
             Request::OpenWith(path) => {

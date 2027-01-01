@@ -11,7 +11,6 @@ use std::time::{Duration, Instant};
 use windows::Win32::{System::Threading::GetCurrentProcessId, UI::Accessibility::*};
 pub(in crate::host::session) use worker::Worker;
 
-const FRAME: Duration = Duration::from_millis(12);
 struct Drag<'a> {
     controller: HWND,
     plugins: &'a plugins::Plugins,
@@ -128,6 +127,12 @@ fn destination(src: RECT, pad: i32, weights: &[(f32, f32)], delta: (f32, f32)) -
         bottom: vertical(src.bottom),
     }
 }
+// DWM can composite halfway through these independent thumbnail updates.
+// All shared edges travel in the same direction. Extend the strip gaining
+// pixels before retracting its neighbour, including on the way back to rest.
+fn band_order(count: usize, last_y: f32, next_y: f32) -> impl Iterator<Item = usize> {
+    (0..count).map(move |i| if next_y < last_y { count - 1 - i } else { i })
+}
 fn band_count(height: i32) -> i32 {
     // A short window can bend just as far as a long one. Keep the edge
     // smooth on dialogs without increasing the budget for large windows.
@@ -143,8 +148,10 @@ struct Mirror {
     target: Target,
     spring: Spring,
     offset: POINT,
-    last: Option<Instant>,
+    deadline: Option<Instant>,
+    interval: Duration,
     resting: bool,
+    last_y: f32,
     position: Option<POINT>,
     z: HWND,
 }
@@ -242,8 +249,10 @@ impl Mirror {
             target,
             spring,
             offset,
-            last: None,
+            deadline: None,
+            interval: refresh_interval(b),
             resting: false,
+            last_y: 0.,
             position: None,
             z: if unsafe { GetWindowLongPtrW(source, GWL_EXSTYLE) } & WS_EX_TOPMOST.0 as isize != 0
             {
@@ -275,6 +284,41 @@ impl Mirror {
         self.position = Some(p);
         Ok(())
     }
+    fn place_strip(&mut self, index: usize, delta: (f32, f32)) -> Result<()> {
+        let pad = self.spring.margin;
+        let band = &mut self.bands[index];
+        let dst = destination(band.src, pad, &self.spring.weights, delta);
+        if band.dst == dst {
+            return Ok(());
+        }
+        let flags = if self.deadline.is_some() {
+            DWM_TNP_RECTDESTINATION
+        } else {
+            DWM_TNP_RECTDESTINATION | DWM_TNP_RECTSOURCE | DWM_TNP_VISIBLE | DWM_TNP_OPACITY
+        };
+        unsafe {
+            DwmUpdateThumbnailProperties(
+                band.handle,
+                &DWM_THUMBNAIL_PROPERTIES {
+                    dwFlags: flags,
+                    rcDestination: dst,
+                    // The source RECT includes the invisible resize
+                    // border even when DWM reports the smaller visible size.
+                    rcSource: at(
+                        band.src.left + self.offset.x,
+                        band.src.top + self.offset.y,
+                        width(band.src),
+                        height(band.src),
+                    ),
+                    fVisible: true.into(),
+                    opacity: 255,
+                    ..Default::default()
+                },
+            )?;
+        }
+        band.dst = dst;
+        Ok(())
+    }
     fn update(&mut self, b: RECT, held: bool, env: &Drag, now: Instant) -> Result<bool> {
         if let Some(lease) = &mut self.lease {
             lease.maintain(now)?;
@@ -282,14 +326,9 @@ impl Mirror {
         if self.position.is_some() {
             self.follow(b, true)?;
         }
-        if !self.resting
-            && self
-                .last
-                .is_some_and(|t| now.saturating_duration_since(t) < FRAME)
-        {
+        if !self.resting && self.deadline.is_some_and(|due| now < due) {
             return Ok(true);
         }
-        let pad = self.spring.margin;
         let rc = at(
             b.left + self.offset.x,
             b.top + self.offset.y,
@@ -304,38 +343,10 @@ impl Mirror {
         }
         self.resting = delta.is_none();
         let delta = delta.unwrap_or_default();
-        for band in &mut self.bands {
-            let dst = destination(band.src, pad, &self.spring.weights, delta);
-            if band.dst == dst {
-                continue;
-            }
-            let flags = if self.last.is_some() {
-                DWM_TNP_RECTDESTINATION
-            } else {
-                DWM_TNP_RECTDESTINATION | DWM_TNP_RECTSOURCE | DWM_TNP_VISIBLE | DWM_TNP_OPACITY
-            };
-            unsafe {
-                DwmUpdateThumbnailProperties(
-                    band.handle,
-                    &DWM_THUMBNAIL_PROPERTIES {
-                        dwFlags: flags,
-                        rcDestination: dst,
-                        // The source RECT includes the invisible resize
-                        // border even when DWM reports the smaller visible size.
-                        rcSource: at(
-                            band.src.left + self.offset.x,
-                            band.src.top + self.offset.y,
-                            width(band.src),
-                            height(band.src),
-                        ),
-                        fVisible: true.into(),
-                        opacity: 255,
-                        ..Default::default()
-                    },
-                )?;
-            }
-            band.dst = dst;
+        for index in band_order(self.bands.len(), self.last_y, delta.1) {
+            self.place_strip(index, delta)?;
         }
+        self.last_y = delta.1;
         if self.position.is_none() {
             let live = unsafe { IsWindowVisible(self.source) }.as_bool();
             let still_dragging = || {
@@ -365,7 +376,8 @@ impl Mirror {
                 lease.fade()?;
             }
         }
-        self.last = Some(now);
+        let base = self.deadline.unwrap_or(now).min(now);
+        self.deadline = Some(next_tick(base, now, self.interval));
         Ok(held || !self.resting)
     }
 }
@@ -547,10 +559,11 @@ impl Follower {
         if let Some(m) = &self.mirror
             && !m.resting
         {
-            return m.last.map_or(1, |t| {
-                (FRAME.as_millis() as u32)
-                    .saturating_sub(t.elapsed().as_millis() as u32)
-                    .max(1)
+            return m.deadline.map_or(1, |due| {
+                due.saturating_duration_since(Instant::now())
+                    .as_micros()
+                    .div_ceil(1000)
+                    .max(1) as u32
             });
         }
         if self.pressed { 24 } else { u32::MAX }
@@ -628,6 +641,53 @@ pub(in crate::host::session) fn exercise(h: HWND, s: &State) -> TestResult<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn every_partial_drag_update_keeps_the_window_solid() {
+        // The compositor can present *between* two property changes. Check
+        // every possible prefix, even if the final rectangles meet exactly.
+        let mut worst_gap = 0;
+        let mut frames = 0;
+        for h in [64, 97, 136, 277, 632, 960, 1080, 1440, 2160, 4320] {
+            let weights = (0..h)
+                .map(|y| {
+                    let t = y as f32 / (h - 1) as f32;
+                    (t * t * (2.65 - 1.65 * t), t * (0.48 + 0.52 * t))
+                })
+                .collect::<Vec<_>>();
+            let count = band_count(h);
+            let sources = (0..count)
+                .map(|i| {
+                    let y = i * h / count;
+                    at(0, y, 950, (i + 1) * h / count - y)
+                })
+                .collect::<Vec<_>>();
+            for pad in [13, 21, 30, 52].map(|p| p.min(h / 4)) {
+                let render = |i: usize, y: f32| destination(sources[i], pad, &weights, (-y, y));
+                let mut current = (0..sources.len())
+                    .map(|i| render(i, 0.))
+                    .collect::<Vec<_>>();
+                let mut last_y = 0.;
+                let max = pad as f32;
+                for y in [max, max - 1., max - 2., -max, max, -max, 0., -1., 1., 0.] {
+                    for i in band_order(sources.len(), last_y, y) {
+                        current[i] = render(i, y);
+                        frames += 1;
+                        for pair in current.windows(2) {
+                            let (a, b) = (pair[0], pair[1]);
+                            worst_gap = worst_gap.max(b.top - a.bottom);
+                            assert!(a.left < b.right && b.left < a.right);
+                        }
+                    }
+                    assert!(current.windows(2).all(|p| p[0].bottom == p[1].top));
+                    last_y = y;
+                }
+            }
+        }
+        assert_eq!(
+            worst_gap, 0,
+            "uncovered scanlines across {frames} intermediate states"
+        );
+    }
     #[test]
     fn keep_dialog_edges_smooth() {
         assert_eq!(band_count(277), band_count(830));
@@ -839,13 +899,14 @@ mod process_check {
                     strength: s.pref.jelly_strength,
                     screens: &[],
                 };
+                let previous = follow.mirror.as_ref().and_then(|m| m.deadline);
                 let began = Instant::now();
                 follow.advance(h, rc, true, &env, began);
                 if let Some(m) = &follow.mirror {
                     let spent = began.elapsed();
                     if shown == 0 {
                         first = spent;
-                    } else if m.last == Some(began) {
+                    } else if m.deadline != previous {
                         timed.push(spent);
                     }
                     assert!(m.position.is_some());

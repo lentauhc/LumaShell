@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod actions;
+mod addons;
 mod app_icon;
 mod assets;
 mod data;
@@ -57,6 +58,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     match args.first().and_then(|v| v.to_str()) {
         Some("--guard" | "--guard-test") => {
             host::session::rescue::watch(&args, args[0] == "--guard-test")
+        }
+        Some("--open-directory") if args.len() == 2 => {
+            host::session::open_directory(std::path::Path::new(&args[1]))
         }
         Some("--restore") => {
             host::session::rescue::restore();

@@ -504,11 +504,25 @@ impl Art {
     }
     #[cfg(windows)]
     pub fn strip(&self, c: &Canvas) -> Result<Self> {
+        self.panel_assets(c, true)
+    }
+    #[cfg(windows)]
+    pub fn panel_assets(&self, c: &Canvas, needs_glass: bool) -> Result<Self> {
         let icons = Default::default();
         let logo = self.small.logo.upload(c)?;
-        let frost = self.frost_src.upload(c)?;
+        // The island and firefly never sample wallpaper textures. Reuse
+        // the tiny logo for the unused bitmap slots on these surfaces.
+        let frost = if needs_glass {
+            self.frost_src.upload(c)?
+        } else {
+            logo.clone()
+        };
         Ok(Self {
-            silk: self.small.silk.upload(c)?,
+            silk: if needs_glass {
+                self.small.silk.upload(c)?
+            } else {
+                logo.clone()
+            },
             source: self.source.clone(),
             shared_wall: Default::default(),
             source_only: false,

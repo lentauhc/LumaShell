@@ -367,6 +367,7 @@ pub(super) fn check_client_transition(
 struct Spring {
     last: POINT,
     impulses: VecDeque<(Instant, f32, f32)>,
+    bend: Option<(Instant, (f32, f32))>,
     weights: Vec<(f32, f32)>,
     strength: u8,
     margin: i32,
@@ -390,7 +391,8 @@ impl Spring {
                 x: b.left,
                 y: b.top,
             },
-            impulses: VecDeque::with_capacity(48),
+            impulses: VecDeque::with_capacity(49),
+            bend: None,
             weights,
             strength: strength.min(2),
             margin,
@@ -402,8 +404,8 @@ impl Spring {
         b: RECT,
         response: impl Fn(u32, f32) -> f32,
     ) -> Option<(f32, f32)> {
-        let dx = self.last.x - b.left;
-        let dy = self.last.y - b.top;
+        let dx = self.last.x.saturating_sub(b.left);
+        let dy = self.last.y.saturating_sub(b.top);
         self.last = POINT {
             x: b.left,
             y: b.top,
@@ -423,7 +425,10 @@ impl Spring {
         {
             self.impulses.pop_front();
         }
-        let &(stamp, _, _) = self.impulses.back()?;
+        let Some(&(stamp, _, _)) = self.impulses.back() else {
+            self.bend = None;
+            return None;
+        };
         let mut delta = (0., 0.);
         for &(at, x, y) in &self.impulses {
             let w = response(
@@ -435,10 +440,35 @@ impl Spring {
         }
         let lag = now.duration_since(stamp).as_secs_f32();
         if lag > 0.20 && delta.0.abs().max(delta.1.abs()) < 0.35 {
+            self.bend = None;
+            self.impulses.clear();
             return None;
         }
-        let max = self.margin as f32;
-        Some((max * (delta.0 / max).tanh(), max * (delta.1 / max).tanh()))
+        // Bound the stored spring energy, not just the drawn displacement.
+        // Otherwise a long fling saturates tanh until the first zero crossing,
+        // then flips the trailing edge across the whole margin in one frame.
+        let max = self.margin.max(1) as f32;
+        let limit = 1.8 * max;
+        if delta.0.abs().max(delta.1.abs()) > limit {
+            let sx = limit / delta.0.abs().max(limit);
+            let sy = limit / delta.1.abs().max(limit);
+            for (_, x, y) in &mut self.impulses {
+                *x *= sx;
+                *y *= sy;
+            }
+            delta = (delta.0 * sx, delta.1 * sy);
+        }
+        let mut bend = (max * (delta.0 / max).tanh(), max * (delta.1 / max).tanh());
+        if let Some((at, prev)) = self.bend {
+            // Only the bend is rate limited. Window position always follows
+            // the latest pointer sample, including between rendered frames.
+            let dt = now.saturating_duration_since(at).as_secs_f32();
+            let travel = max * (dt * 28.).clamp(0.02, 2.);
+            bend.0 = bend.0.clamp(prev.0 - travel, prev.0 + travel);
+            bend.1 = bend.1.clamp(prev.1 - travel, prev.1 + travel);
+        }
+        self.bend = Some((now, bend));
+        Some(bend)
     }
     fn rows(&self, delta: (f32, f32)) -> impl ExactSizeIterator<Item = (usize, usize)> + '_ {
         let h = self.weights.len();
@@ -819,6 +849,43 @@ mod tests {
             for i in 0..100 {
                 let late = epoch + step * i + step / 3;
                 assert_eq!(next_tick(epoch, late, step), epoch + step * (i + 1));
+            }
+        }
+    }
+    #[test]
+    fn fast_reversals_are_bounded_at_every_refresh_rate() {
+        let b = at(300, 200, 960, 632);
+        for hz in [60, 90, 120, 144, 165, 240] {
+            for strength in 0..3 {
+                let mut spring = Spring::sampled(b, strength, 30, |_, t| t);
+                let start = Instant::now();
+                let dt = Duration::from_secs_f64(1. / hz as f64);
+                let mut last = None::<(f32, f32)>;
+                let mut rc = b;
+                for i in 0..hz {
+                    // Coalesced movements can be bigger than a whole display.
+                    let sign = if i % 2 == 0 { 1 } else { -1 };
+                    rc = at(sign * 3840, -sign * 2160, width(b), height(b));
+                    let next = spring
+                        .step(start + dt * i, rc, |_, t| (-10. * t).exp())
+                        .unwrap();
+                    assert_eq!((spring.last.x, spring.last.y), (rc.left, rc.top));
+                    assert!(next.0.abs().max(next.1.abs()) <= 30.);
+                    if let Some(p) = last {
+                        let distance = (p.0 - next.0).abs().max((p.1 - next.1).abs());
+                        assert!(
+                            distance <= 30. * 28. / hz as f32 + 0.001,
+                            "hz={hz}: {distance}"
+                        );
+                    }
+                    last = Some(next);
+                }
+                assert!(
+                    spring
+                        .step(start + Duration::from_secs(2), rc, |_, _| 1.)
+                        .is_none()
+                );
+                assert!(spring.bend.is_none());
             }
         }
     }

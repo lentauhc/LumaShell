@@ -110,6 +110,7 @@ pub struct Canvas {
     text: pango::Context,
     layouts: RefCell<HashMap<CacheKey, TextRun>>,
     masks: RefCell<Vec<f32>>,
+    pub text_shadow: Cell<f32>,
     pub search_caret: Cell<Option<(Rect, Color, bool)>>,
 }
 thread_local! {
@@ -137,6 +138,7 @@ impl Canvas {
             scale: Cell::new(1.),
             text,
             layouts: RefCell::default(),
+            text_shadow: Cell::default(),
             masks: RefCell::default(),
             search_caret: Cell::new(None),
         })
@@ -448,6 +450,12 @@ impl Canvas {
         run
     }
     pub fn place(&self, run: &TextRun, p: Point, c: Color) {
+        let shade = self.text_shadow.get();
+        if shade > 0. {
+            self.ink(BLACK.a(shade * c.1));
+            self.ctx.move_to(p.x as f64, p.y as f64 + 1.);
+            pangocairo::functions::show_layout(&self.ctx, &run.layout);
+        }
         self.ink(c);
         self.ctx.move_to(p.x as f64, p.y as f64);
         pangocairo::functions::show_layout(&self.ctx, &run.layout);
@@ -509,6 +517,17 @@ impl Canvas {
             End => b.end() - run.width,
         };
         self.place(&run, pt(x, b.cy() - run.height / 2.), c);
+    }
+    // Never retain clipboard previews in the text layout cache.
+    pub fn private_txt(&self, s: &str, b: Rect, sz: f32, c: Color) {
+        self.txt(s, b, sz, c);
+        self.layouts.borrow_mut().remove(&CacheKey(
+            s.to_owned(),
+            sz.to_bits(),
+            b.w.max(1.).ceil().to_bits(),
+            Normal,
+            false,
+        ));
     }
     pub fn txt(&self, s: &str, b: Rect, sz: f32, c: Color) {
         self.label(s, b, sz, Normal, c, Start)

@@ -344,6 +344,9 @@ fn native_composition_pixels() -> TestResult {
         assert!(
             close_to(changed[1], PAPER) && close_to(changed[2], NEXT) && close_to(changed[3], NEXT)
         );
+        if mode("seams") || mode("gpu") {
+            check_reversals(&mut m, b)?;
+        }
         // The client edges at rest must line up to within one pixel also
         // for WS_OVERLAPPEDWINDOW, whose invisible resize inset is 7 px
         // at 96 DPI. A second application of the inset crops the right edge.
@@ -373,6 +376,60 @@ fn native_composition_pixels() -> TestResult {
     assert!(child.wait()?.success());
     drop(paper);
     result
+}
+
+// Force a presentation in the middle of a single bend update. Only read
+// the interior of our synthetic color patch, one column of pixels at a time.
+fn check_reversals(m: &mut Mirror, b: RECT) -> TestResult {
+    let pad = m.spring.margin;
+    let height = height(b) - pad - 8;
+    let mut column = Dib::new(1, height)?;
+    let mut checked = 0;
+    let max = pad as f32;
+    for dy in [max, max - 2., -max, max, -max, 0.] {
+        let count = m.bands.len();
+        for (n, index) in band_order(count, m.last_y, dy).enumerate() {
+            m.place_strip(index, (-dy, dy))?;
+            if ![count / 4, count / 2, count * 3 / 4, count - 1].contains(&n) {
+                continue;
+            }
+            messages();
+            unsafe {
+                DwmFlush()?;
+                let screen = GetDC(None);
+                let result = BitBlt(
+                    column.test_dc(),
+                    0,
+                    0,
+                    1,
+                    height,
+                    Some(screen),
+                    b.left + width(b) / 2,
+                    b.top + 4,
+                    SRCCOPY | CAPTUREBLT,
+                );
+                ReleaseDC(None, screen);
+                result?;
+                let _ = GdiFlush();
+            }
+            for (y, p) in column.pixels().as_chunks::<4>().0.iter().enumerate() {
+                let color = u32::from_le_bytes([p[2], p[1], p[0], 0]);
+                if !close_to(color, NEXT) {
+                    return Err(format!(
+                        "gap at row {}, {} -> {}, band {index}, got {color:06x}",
+                        y + 4,
+                        m.last_y,
+                        dy
+                    )
+                    .into());
+                }
+                checked += 1;
+            }
+        }
+        m.last_y = dy;
+    }
+    eprintln!("No gaps across {checked} row samples at 24 forced presentation points.");
+    Ok(())
 }
 
 fn fullscreen_resize(h: HWND, initial: RECT) -> TestResult {

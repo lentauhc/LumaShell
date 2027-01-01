@@ -10,6 +10,8 @@ struct Modifiers {
     used: bool,
     consume: Option<VIRTUAL_KEY>,
     mask: bool,
+    native_start: bool,
+    native_folders: bool,
 }
 #[derive(Default, Clone, Copy, Debug)]
 struct Route {
@@ -32,10 +34,10 @@ impl Modifiers {
                     self.mask = false;
                 }
             } else if self.win == Some(key) {
-                if !self.used {
+                if !self.used && !self.native_start {
                     route.action = START;
                 }
-                route.mask_up = !self.used || self.mask;
+                route.mask_up = (!self.used && !self.native_start) || self.mask;
                 self.win = None;
                 self.used = false;
                 self.mask = false;
@@ -56,14 +58,14 @@ impl Modifiers {
             self.used = true;
             if !ctrl && !shift && !alt {
                 route.action = match key {
-                    VK_E => FINDER,
-                    VK_I => SETTINGS,
-                    VK_S => SEARCH,
+                    VK_E if !self.native_folders => FINDER,
+                    VK_I if !self.native_start => SETTINGS,
+                    VK_S if !self.native_start => SEARCH,
                     _ => 0,
                 };
                 self.mask |= route.action != 0;
             }
-        } else if key == VK_ESCAPE && ctrl && !alt && !shift {
+        } else if key == VK_ESCAPE && ctrl && !alt && !shift && !self.native_start {
             route.action = START;
         }
         if route.action != 0 {
@@ -143,11 +145,12 @@ unsafe extern "system" fn filter(code: i32, msg: WPARAM, param: LPARAM) -> LRESU
 }
 
 pub(super) struct Keys {
+    pub(super) mode: (bool, bool),
     tid: u32,
     thread: Option<thread::JoinHandle<()>>,
 }
 impl Keys {
-    pub(super) fn install(owner: HWND) -> TestResult<Self> {
+    pub(super) fn install(owner: HWND, mode: (bool, bool)) -> TestResult<Self> {
         let hwnd = owner.0 as isize;
         let (tx, rx) = mpsc::sync_channel(1);
         let thread = thread::Builder::new()
@@ -156,6 +159,11 @@ impl Keys {
                 let mut msg = MSG::default();
                 let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
                 DEST.set(hwnd);
+                MODS.set(Modifiers {
+                    native_start: !mode.0,
+                    native_folders: !mode.1,
+                    ..Default::default()
+                });
                 let Ok(hook) = SetWindowsHookExW(
                     WH_KEYBOARD_LL,
                     Some(filter),
@@ -174,6 +182,7 @@ impl Keys {
             })?;
         let tid = rx.recv_timeout(Duration::from_secs(3))?;
         Ok(Self {
+            mode,
             tid,
             thread: Some(thread),
         })
@@ -192,6 +201,34 @@ impl Drop for Keys {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn file_manager_and_start_can_be_chosen_independently() {
+        for native_start in [false, true] {
+            for native_folders in [false, true] {
+                for (key, action) in [
+                    (VK_E, if native_folders { 0 } else { FINDER }),
+                    (VK_I, if native_start { 0 } else { SETTINGS }),
+                ] {
+                    let mut m = Modifiers {
+                        native_folders,
+                        native_start,
+                        ..Default::default()
+                    };
+                    m.route(VK_LWIN, true, false, false, false);
+                    let pressed = m.route(key, true, false, false, false);
+                    assert_eq!(pressed.action, action);
+                    assert_eq!(pressed.swallow, action != 0);
+                    assert_eq!(
+                        m.route(key, false, false, false, false).swallow,
+                        action != 0
+                    );
+                    let up = m.route(VK_LWIN, false, false, false, false);
+                    assert_eq!(up.action, 0);
+                    assert_eq!(up.mask_up, action != 0);
+                }
+            }
+        }
+    }
     #[test]
     fn windows_key_only_remaps_intended_shortcuts() {
         let mut state = Modifiers::default();

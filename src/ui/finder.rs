@@ -510,7 +510,7 @@ impl Ui<'_> {
         self.scrollable(body, Scroll::Stack, f.entries.len() as f32 * 49.);
         self.button(
             b.sub(16., h - 48., 348., 33.),
-            self.t("Открыть в Finder", "Open in Finder"),
+            s.open_in_files_label(),
             Act::File(F::RevealDownloads),
             false,
         );

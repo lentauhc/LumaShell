@@ -17,6 +17,7 @@ pub enum Event {
     Geometry(Bounds),
     State(gdk::WindowState),
     Drop(f64, f64, Vec<PathBuf>),
+    Returned,
     FilesChanged,
     ProgramsChanged,
     DisplaysChanged,
@@ -88,6 +89,14 @@ pub fn connect(id: usize, role: Role, w: &gtk::Window, drag: Rc<RefCell<Vec<Stri
         queue(id, Event::Motion(x, y));
         Stop
     });
+    if role.client().is_some() {
+        w.connect_enter_notify_event(move |_, e| {
+            if !e.state().contains(Mods::BUTTON1_MASK) {
+                queue(id, Event::Returned)
+            }
+            Proceed
+        });
+    }
     w.connect_leave_notify_event(move |_, e| {
         if !e.state().contains(Mods::BUTTON1_MASK) {
             queue(id, Event::Motion(-2000., -2000.));

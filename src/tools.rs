@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 pub enum Field {
     Query,
     Prefs,
+    City,
     Finder,
     Address,
     Note,

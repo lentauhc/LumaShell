@@ -307,7 +307,7 @@ impl Ui<'_> {
                     }
                     Match::Folder(i) => {
                         self.folder_icon(img, false);
-                        (s.folder_label(*i), "Finder")
+                        (s.folder_label(*i), s.title(Icon::Local(Finder)))
                     }
                     Match::File(i) => {
                         let f = &s.finder.entries[*i];

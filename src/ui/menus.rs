@@ -208,7 +208,11 @@ impl State {
             }
             Menu::File => {
                 item(
-                    t("Открыть Finder", "Open Finder"),
+                    if s.windows_folders() {
+                        t("Открыть Проводник", "Open File Explorer")
+                    } else {
+                        t("Открыть Finder", "Open Finder")
+                    },
                     "Ctrl N",
                     Act::App(Finder),
                 );
@@ -404,11 +408,7 @@ impl State {
                     );
                 }
                 if s.shell {
-                    item(
-                        t("Открыть в Finder", "Open in Finder"),
-                        "",
-                        Act::File(F::Sidebar(1)),
-                    );
+                    item(s.open_in_files_label(), "", Act::File(F::Sidebar(1)));
                     item(t("Вставить", "Paste"), "Ctrl V", Act::File(F::PasteFiles));
                 }
                 item(t("Новая папка…", "New Folder…"), "", Act::File(F::New));
@@ -563,11 +563,7 @@ impl State {
                             item(t("Закрыть окно", "Close Window"), "", Act::Close(a));
                         }
                         if a == Downloads {
-                            item(
-                                t("Открыть в Finder", "Open in Finder"),
-                                "",
-                                Act::File(F::RevealDownloads),
-                            );
+                            item(s.open_in_files_label(), "", Act::File(F::RevealDownloads));
                         }
                     }
                     sep!();

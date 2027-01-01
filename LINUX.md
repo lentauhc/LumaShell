@@ -1,4 +1,6 @@
-# Luma Shell 2.4.5 для Linux x86_64
+# Luma Shell 2.5.0 для Linux x86_64
+
+В 2.5.0 доступны пять плагинов рабочего стола. Встроенная анимация Jelly Windows теперь сохраняет целостность изображения при резком перемещении окон Luma. [Инструкция и различия X11 и Wayland](DESKTOP.md).
 
 В 2.4.5 можно закрепить все виджеты на своих местах. Откройте **Системные настройки → Виджеты → Зафиксировать виджеты**. Пока переключатель включён, перетаскивание и сброс позиций заблокированы. Приложения открываются по щелчку, кнопки и ползунки плеера работают. Настройка сохраняется после перезапуска.
 
@@ -18,18 +20,18 @@ Luma — оболочка рабочего стола на Rust с верхне�
 
 ## Как установить
 
-Скачайте [пакет для своего дистрибутива](https://github.com/lentauhc/LumaShell/releases/tag/linux-v2.4.5) и выполните в папке загрузки только подходящую команду. На Linux Mint можно также открыть файл .deb двойным щелчком.
+Используйте пакет из комплекта 2.5.0 для своего дистрибутива. Выполните в папке загрузки только подходящую команду. На Linux Mint можно также открыть файл .deb двойным щелчком.
 
 **Linux Mint 22.x**
 
 ```sh
-sudo apt install ./luma-shell_2.4.5-1_amd64.deb
+sudo apt install ./luma-shell_2.5.0-1_amd64.deb
 ```
 
 **Arch Linux и CachyOS**
 
 ```sh
-sudo pacman -U ./luma-shell-2.4.5-1-x86_64.pkg.tar.zst
+sudo pacman -U ./luma-shell-2.5.0-1-x86_64.pkg.tar.zst
 ```
 
 Дополнительно можно установить `ffmpeg` для видео и GIF, `inter-font` (в Mint `fonts-inter`) для шрифта интерфейса, `ddcutil` и `brightnessctl` для управления яркостью. Для звука подходят PipeWire с WirePlumber или PulseAudio. В сеансе Luma для клавиш управления плеером нужен `playerctl`, для клавиш регулировки подсветки ноутбука нужен `brightnessctl`. Для сеанса Wayland нужен `sway`, для запуска в нём X11-приложений нужен XWayland.
@@ -45,8 +47,8 @@ sudo pacman -U ./luma-shell-2.4.5-1-x86_64.pkg.tar.zst
 **Переносимый архив**
 
 ```sh
-tar -xzf LumaShell-2.4.5-linux-x86_64.tar.gz
-cd LumaShell-2.4.5-linux-x86_64
+tar -xzf LumaShell-2.5.0-linux-x86_64.tar.gz
+cd LumaShell-2.5.0-linux-x86_64
 ./luma-shell --windowed
 ```
 

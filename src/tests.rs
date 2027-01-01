@@ -369,9 +369,15 @@ fn preferences_round_trip_and_look_reset() {
     other.side = 230;
     other.accent = 999;
     other.scale = 999.;
+    other.weather_look.transparency = -1.;
+    other.island_look.layout = 55;
+    other.island_look.outline = 999.;
     other.dock.clear();
     other.save(&file).unwrap();
     let mut restored = Prefs::load(&file).unwrap();
+    assert_eq!(restored.weather_look.transparency, 0.);
+    assert_eq!(restored.island_look.layout, 2);
+    assert_eq!(restored.island_look.outline, 1.);
     assert!(restored.scale <= 1.5 && restored.side <= 2 && restored.accent < ACCENTS.len());
     assert!(restored.dock.contains(&Pin::Local(Finder)));
     assert!(restored.dock.contains(&Pin::Local(Apps)));
@@ -1433,6 +1439,12 @@ fn every_slider_commits_only_on_release_and_escape_discards_preview() {
         Slide::DockTint,
         Slide::DockTransparency,
         Slide::DockBorderTransparency,
+        Slide::Look(Accessory::Island, LookSlider::Transparency),
+        Slide::Look(Accessory::Island, LookSlider::Outline),
+        Slide::Look(Accessory::Island, LookSlider::Rounding),
+        Slide::Look(Accessory::Weather, LookSlider::Transparency),
+        Slide::Look(Accessory::Weather, LookSlider::Outline),
+        Slide::Look(Accessory::Weather, LookSlider::Rounding),
         Slide::BarShade,
         Slide::IconScale,
         Slide::Zoom,
@@ -1484,6 +1496,17 @@ fn every_slider_commits_only_on_release_and_escape_discards_preview() {
             }
             Slide::Size => assert_eq!(s.pref.dock_size, 78.),
             Slide::Glass => assert_eq!(s.pref.glass, 1.),
+            Slide::Look(which, slot) => {
+                let look = *s.pref.look_mut(which);
+                assert_eq!(
+                    match slot {
+                        LookSlider::Rounding => look.rounding,
+                        LookSlider::Transparency => look.transparency,
+                        LookSlider::Outline => look.outline,
+                    },
+                    1.
+                );
+            }
             Slide::Shine => assert_eq!(s.pref.style.shine, 1.),
             Slide::Refraction => assert_eq!(s.pref.style.refraction, 1.),
             Slide::DockGap => assert_eq!(s.pref.style.gap, 0.70),
@@ -1780,4 +1803,434 @@ fn widget_lock_keeps_positions_and_player_controls() {
     s.move_pointer(end, &q.c);
     s.up(end);
     assert_ne!(s.pref.music_pos, player);
+}
+
+#[test]
+fn desktop_packs_island_and_ephemeral_history() {
+    use crate::addons::{CLIP, Command as Cmd, DYNAMIC, FILES};
+    let q = Surface::new(1600, 900);
+    let mut s = fixture();
+    s.resize(1600, 900);
+    s.pref.motion = false;
+    for i in 0..FILES.len() {
+        assert!(!s.addons.on(i));
+    }
+    s.record_clip("ignored".into());
+    assert!(s.addons.island.entries.is_empty());
+    s.toggle_addon(CLIP);
+    assert!(s.addons.on(CLIP) && s.addons.on(DYNAMIC));
+    assert!(s.watch_music());
+    for k in 0..22 {
+        s.record_clip(format!("volatile-{k}"));
+    }
+    s.record_clip("volatile-15".into());
+    s.record_clip(" \t".into());
+    s.record_clip("s".repeat(8193));
+    assert_eq!(s.addons.island.entries.len(), 16);
+    let (first, text) = s.addons.island.entries[0].clone();
+    assert_eq!(text, "volatile-15");
+    assert!(!serde_json::to_string(&s.pref).unwrap().contains("volatile"));
+    s.tick_addons();
+    q.render(&mut s);
+    q.click(&mut s, Act::Island(Cmd::History));
+    s.tick_addons();
+    q.render(&mut s);
+    q.click(&mut s, Act::Island(Cmd::Next));
+    assert_eq!(s.addons.island.page, 1);
+    q.click(&mut s, Act::Island(Cmd::Prev));
+    q.click(&mut s, Act::Island(Cmd::Remove(first)));
+    assert_eq!(s.addons.island.entries.len(), 15);
+    s.effects.clear();
+    s.island_command(Cmd::Copy(first));
+    assert!(s.effects.is_empty());
+    let (k, want) = s.addons.island.entries[1].clone();
+    q.click(&mut s, Act::Island(Cmd::Copy(k)));
+    assert!(
+        s.effects
+            .iter()
+            .any(|e| matches!(e,Effect::Copy(t) if t==&want))
+    );
+    assert!(!s.addons.island.open);
+    s.island_command(Cmd::Clear);
+    assert!(s.addons.island.entries.is_empty());
+    s.record_clip("only ram".into());
+    s.toggle_addon(DYNAMIC);
+    assert!(!s.addons.on(CLIP) && !s.pref.addons[CLIP]);
+    assert!(s.addons.island.entries.is_empty());
+}
+
+#[test]
+fn island_audio_power_and_notifications() {
+    use crate::addons::{Command as Cmd, DYNAMIC, IslandEvent as Event};
+    use crate::now_playing::Transport;
+    let q = Surface::new(1600, 900);
+    let mut s = fixture();
+    s.resize(1600, 900);
+    s.pref.motion = false;
+    s.toggle_addon(DYNAMIC);
+    s.tick_addons();
+    s.status.ac = !s.status.ac;
+    s.tick_addons();
+    assert!(matches!(s.addons.island.event, Some(Event::Power)));
+    s.status.online = !s.status.online;
+    s.tick_addons();
+    assert!(matches!(s.addons.island.event, Some(Event::Network)));
+    s.status.sound = 0.1;
+    s.tick_addons();
+    assert!(matches!(s.addons.island.event, Some(Event::Volume)));
+    s.track.item = 9;
+    s.track.available = true;
+    s.track.can_toggle = true;
+    s.track.can_previous = true;
+    s.track.can_next = true;
+    s.track.timeline(30, 120, 1, true);
+    s.tick_addons();
+    assert!(matches!(s.addons.island.event, Some(Event::Song)));
+    q.render(&mut s);
+    q.click(&mut s, Act::Island(Cmd::Toggle));
+    s.tick_addons();
+    q.render(&mut s);
+    for verb in [Transport::Toggle, Transport::Prev, Transport::Next] {
+        q.click(&mut s, Act::Media(verb));
+        assert!(
+            s.effects
+                .iter()
+                .any(|e| matches!(e,Effect::Job(Job::Media(v)) if *v==verb))
+        );
+    }
+    q.click(&mut s, Act::Slide(Slide::Seek(9)));
+    assert!(s.effects.iter().any(|e| matches!(
+        e,
+        Effect::Job(Job::Media(Transport::Seek {
+            item: 9,
+            seconds: 60
+        }))
+    )));
+    s.notify("Timer", Some(Clock));
+    s.tick_addons();
+    q.render(&mut s);
+    q.click(&mut s, Act::Notice);
+    assert!(s.win(Clock).is_some());
+}
+
+#[test]
+fn weather_uses_widget_lock_and_only_requests_submitted_cities() {
+    use crate::addons::{WEATHER, WEATHER_WIDGET};
+    let q = Surface::new(1400, 900);
+    let mut s = fixture();
+    s.resize(1400, 900);
+    s.toggle_addon(WEATHER);
+    q.render(&mut s);
+    let rect = s
+        .hits
+        .iter()
+        .find(|h| h.act == Act::Widget(WEATHER_WIDGET))
+        .unwrap()
+        .rect;
+    for locked in [true, false] {
+        s.pref.widgets_locked = locked;
+        s.down(rect.mid(), &q.c, false);
+        let end = rect.shift(395., 225.).mid();
+        s.move_pointer(end, &q.c);
+        s.up(end);
+        assert_eq!(s.pref.weather_pos.is_none(), locked);
+    }
+    s.dispatch(Act::ResetWidgets, Rect::default());
+    assert!(s.pref.weather_pos.is_none());
+    s.focus_field(Field::City, true);
+    s.insert("Москва");
+    assert!(s.pref.weather_city.is_empty());
+    s.accept();
+    assert_eq!(s.pref.weather_city, "Москва");
+    s.addons.city.clear();
+    s.set_city();
+    assert!(s.pref.weather_city.is_empty());
+    s.toggle_addon(WEATHER);
+    assert!(!s.tick_addons());
+}
+
+#[test]
+fn all_desktop_plugins_render_in_settings_and_keep_press_targets() {
+    use crate::addons::*;
+    let q = Surface::new(1366, 900);
+    for en in [true, false] {
+        let mut s = fixture();
+        s.resize(1366, 900);
+        s.pref.english = en;
+        s.page(Page::Plugins);
+        let mut found = std::collections::HashSet::new();
+        for page in 0..30 {
+            s.set_offset(Scroll::Prefs, 140. * page as f32);
+            q.render(&mut s);
+            let Some(i) = s.hits.iter().find_map(|h| match h.act {
+                Act::Addon(i) if h.rect.h > 24. && !found.contains(&i) => Some(i),
+                _ => None,
+            }) else {
+                continue;
+            };
+            q.click(&mut s, Act::Addon(i));
+            assert!(s.addons.on(i));
+            found.insert(i);
+        }
+        assert_eq!(found.len(), FILES.len());
+        assert!(s.pref.addons.iter().all(|v| *v));
+        s.animate_addons(Some((0, pt(800., 421.), 1366.)), true);
+        q.render(&mut s);
+        assert!(s.addons.sprites.trail[0].x > 800.);
+    }
+}
+
+#[test]
+fn island_and_weather_look_are_independent_and_restorable() {
+    let mut s = fixture();
+    let island = Accessory::Island;
+    let weather = Accessory::Weather;
+    s.effects.clear();
+    s.addons.island.dirty = false;
+    s.dispatch(Act::Look(island, LookChoice::Layout(2)), Rect::default());
+    s.dispatch(Act::Look(island, LookChoice::Palette(2)), Rect::default());
+    s.commit_slider(Slide::Look(island, LookSlider::Transparency), 0.632);
+    assert!(s.addons.island.dirty);
+    assert_eq!(s.pref.island_look.transparency, 0.63);
+    assert_eq!(s.pref.weather_look, AccessoryLook::default());
+    assert!(s.effects.is_empty());
+    s.addons.island.dirty = false;
+    s.dispatch(Act::Look(weather, LookChoice::Layout(0)), Rect::default());
+    s.dispatch(Act::Look(weather, LookChoice::Material(2)), Rect::default());
+    s.commit_slider(Slide::Look(weather, LookSlider::Outline), 0.82);
+    assert!(!s.addons.island.dirty);
+    assert!(
+        s.effects
+            .iter()
+            .any(|e| matches!(e, Effect::DesktopChanged))
+    );
+    let saved = serde_json::to_vec(&s.pref).unwrap();
+    let restored: Prefs = serde_json::from_slice(&saved).unwrap();
+    assert_eq!(restored.weather_look, s.pref.weather_look);
+    assert_eq!(restored.island_look, s.pref.island_look);
+    s.dispatch(Act::Look(island, LookChoice::Reset), Rect::default());
+    assert_eq!(s.pref.island_look, AccessoryLook::default());
+    assert_eq!(s.pref.weather_look, restored.weather_look);
+    let old: Prefs = serde_json::from_str("{}").unwrap();
+    assert_eq!(old.weather_look, AccessoryLook::default());
+    assert_eq!(old.island_look, AccessoryLook::default());
+    assert!(!old.addons.contains(&true));
+    let previous: Prefs =
+        serde_json::from_str(r#"{"addons":[true,false,true,true,true,false]}"#).unwrap();
+    assert_eq!(previous.addons, [true, false, true, true, false]);
+}
+
+#[test]
+fn island_alpha_changes_only_the_material_and_keeps_input() {
+    let q = Surface::new(820, 330);
+    let mut s = fixture();
+    s.screen = r(0., 0., 820., 330.);
+    s.pref.motion = false;
+    s.toggle_addon(crate::addons::DYNAMIC);
+    s.tick_addons();
+    let mut pixels = vec![0u8; 820 * 330 * 4];
+    for material in 0..3 {
+        for (t, expected_alpha) in [(0., 255u8), (0.5, 128), (1., 0)] {
+            s.pref.island_look = AccessoryLook {
+                transparency: t,
+                material,
+                outline: 0.,
+                ..Default::default()
+            };
+            q.c.begin(1.);
+            q.c.clear_alpha();
+            ui::scene(&mut s, &q.c, &q.art, ui::Scene::Island);
+            q.c.end().unwrap();
+            q.c.copy_bgra(&mut pixels).unwrap();
+            let pill = s
+                .hits
+                .iter()
+                .find(|h| matches!(h.act, Act::Island(crate::addons::Command::Toggle)))
+                .unwrap()
+                .rect;
+            let sample = (pill.cy() as usize * 820 + pill.x as usize + 5) * 4;
+            assert!(
+                pixels[sample + 3].abs_diff(expected_alpha) <= 2,
+                "material {material} t={t}, alpha={}",
+                pixels[sample + 3]
+            );
+            assert!(
+                pixels
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .any(|p| p[3] > 235 && p[0] > 220)
+            );
+            assert_eq!(q.c.text_shadow.get(), 0.);
+        }
+    }
+}
+
+#[test]
+fn layouts_change_widget_geometry_not_the_clipboard_hit_target() {
+    use crate::addons::{CLIP, Command as Cmd, WEATHER, WEATHER_WIDGET};
+    let q = Surface::new(1340, 800);
+    let mut s = fixture();
+    s.resize(1340, 800);
+    s.pref.motion = false;
+    s.toggle_addon(CLIP);
+    s.toggle_addon(WEATHER);
+    let mut last = (0., 0.);
+    for layout in 0..3 {
+        s.pref.island_look.layout = layout;
+        s.pref.weather_look.layout = layout;
+        s.tick_addons();
+        q.render(&mut s);
+        let w = s
+            .hits
+            .iter()
+            .find(|h| h.act == Act::Widget(WEATHER_WIDGET))
+            .unwrap()
+            .rect
+            .w;
+        let pill = s.addons.island.size.x;
+        assert!(w > last.0 && pill > last.1);
+        last = (w, pill);
+        q.click(&mut s, Act::Island(Cmd::History));
+        assert!(s.addons.island.history);
+        s.island_command(Cmd::Toggle);
+    }
+}
+
+#[test]
+fn companion_follows_monitor_changes_and_sleeps_when_hidden() {
+    let mut s = fixture();
+    let cursor = |i| Some((i, pt(420., 380.), 1200.));
+    assert!(!s.animate_addons(cursor(0), true));
+    assert!(!s.addons.frame);
+    s.toggle_addon(crate::addons::LIGHT);
+    for i in [1, 0, 1] {
+        assert!(s.animate_addons(cursor(i), true));
+        assert_eq!(s.addons.sprites.cursor, Some(i));
+        assert!(s.addons.frame);
+    }
+    assert!(!s.animate_addons(cursor(1), false));
+    assert!(!s.addons.frame && s.addons.sprites.cursor.is_none());
+    assert!(s.animate_addons(cursor(0), true));
+    assert!(!s.animate_addons(None, true));
+    assert!(!s.addons.frame && s.addons.sprites.cursor.is_none());
+}
+
+#[test]
+fn accessories_open_their_own_controls_from_the_desktop() {
+    use crate::addons::{Command as Cmd, DYNAMIC, WEATHER, WEATHER_WIDGET};
+    let q = Surface::new(1400, 900);
+    for which in [Accessory::Weather, Accessory::Island] {
+        let mut s = fixture();
+        s.resize(1400, 900);
+        s.pref.motion = false;
+        s.toggle_addon(DYNAMIC);
+        s.toggle_addon(WEATHER);
+        s.tick_addons();
+        q.render(&mut s);
+        let page = Page::PluginLook(which);
+        match which {
+            Accessory::Weather => q.click(&mut s, Act::Widget(WEATHER_WIDGET)),
+            Accessory::Island => {
+                q.click(&mut s, Act::Island(Cmd::Toggle));
+                s.tick_addons();
+                q.render(&mut s);
+                q.click(&mut s, Act::Page(page));
+            }
+        }
+        assert_eq!(s.settings.page, page);
+        assert!(!s.addons.island.open);
+        assert_eq!(
+            s.hits
+                .iter()
+                .filter(|h| matches!(h.act, Act::Addon(_)))
+                .count(),
+            1
+        );
+        q.click(&mut s, Act::Look(which, LookChoice::Palette(2)));
+        assert_eq!(s.pref.island_look.palette == 2, which == Accessory::Island);
+        assert_eq!(
+            s.pref.weather_look.palette == 2,
+            which == Accessory::Weather
+        );
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn file_manager_controls_dock_and_folders_in_both_directions() {
+    use crate::fileops::Request::Explorer;
+    let mut s = fixture();
+    s.shell = true;
+    s.tasks.clear();
+    let downloads = PathBuf::from(r"C:\Test\Downloads");
+    s.folders = vec![PathBuf::from(r"C:\Test"); 4];
+    s.folders[3] = downloads.clone();
+    let slot = Icon::Local(Finder);
+    let choose = |s: &mut State, finder| s.dispatch(Act::FileManager(finder), Rect::default());
+    choose(&mut s, false);
+    choose(&mut s, false);
+    assert!(s.windows_folders());
+    assert!(
+        !serde_json::from_str::<Prefs>(&serde_json::to_string(&s.pref).unwrap())
+            .unwrap()
+            .route_folders
+    );
+    s.effects.clear();
+    s.dispatch(Act::Dock(slot), Rect::default());
+    assert!(
+        s.effects
+            .iter()
+            .any(|e| matches!(e,Effect::FileOp(Explorer(path)) if path.as_os_str().is_empty()))
+    );
+    s.file_cmd(FilesCmd::Sidebar(3), None);
+    assert!(
+        s.effects
+            .iter()
+            .any(|e| matches!(e,Effect::FileOp(Explorer(path)) if *path==downloads))
+    );
+    assert!(s.win(Finder).is_none());
+    choose(&mut s, true);
+    assert!(!s.windows_folders());
+    s.effects.clear();
+    s.dispatch(Act::Dock(slot), Rect::default());
+    assert!(s.win(Finder).is_some());
+    s.file_cmd(FilesCmd::Sidebar(3), None);
+    assert_eq!(s.finder.path, downloads);
+    assert!(
+        !s.effects
+            .iter()
+            .any(|e| matches!(e, Effect::FileOp(Explorer(_))))
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn native_explorer_shares_one_dock_slot_and_toggles() {
+    let mut s = fixture();
+    s.shell = true;
+    s.demo = false;
+    s.pref.route_folders = false;
+    s.pref.recent = true;
+    s.pref.dock = vec![Pin::Local(Finder)];
+    s.tasks = vec![platform::Task {
+        title: "Documents".into(),
+        app_id: String::new(),
+        file: r"C:\Windows\EXPLORER.EXE".into(),
+        hwnd: 321,
+        pid: 80,
+        minimized: false,
+    }];
+    let slot = Icon::Local(Finder);
+    assert!(s.running(slot));
+    assert!(s.dock().contains(&slot));
+    assert!(!s.dock().contains(&Icon::Task(321)));
+    s.external = Some(321);
+    s.dispatch(Act::Dock(slot), Rect::default());
+    assert!(
+        matches!(s.effects.last(),Some(Effect::Manage(t,WindowCommand::Minimize)) if t.hwnd==321)
+    );
+    s.tasks[0].minimized = true;
+    s.dispatch(Act::Dock(slot), Rect::default());
+    assert!(matches!(s.effects.last(),Some(Effect::Focus(t)) if t.hwnd==321));
 }

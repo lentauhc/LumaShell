@@ -14,6 +14,12 @@ impl State {
         self.anchor = anchor;
         self.panel = panel;
         if panel == Panel::Menu(Menu::Tray) {
+            // Explorer's own flyout must receive hover and context clicks.
+            // A full-screen Luma menu would cover it and steal focus.
+            #[cfg(windows)]
+            {
+                self.panel = Panel::Closed;
+            }
             self.tray_action(None);
         }
         if panel == Panel::Launchpad {
@@ -219,15 +225,29 @@ impl State {
             self.on_desktop = true;
         }
     }
+    fn launch_local(&mut self, a: App) {
+        if a == Finder && self.windows_folders() {
+            self.launch_app(Finder);
+        } else {
+            self.open_win(a);
+        }
+    }
     pub fn launch_app(&mut self, a: App) {
         self.dismiss();
+        if a == Finder && self.windows_folders() {
+            self.effects
+                .push(Effect::FileOp(crate::fileops::Request::Explorer(
+                    PathBuf::new(),
+                )));
+            return;
+        }
         if let Some((_, k)) = self.pref.overrides.iter().find(|(app, _)| *app == a)
             && let Some(l) = self.programs.iter().find(|l| &l.key == k)
         {
             if self.shell
                 && let Some(a) = l.local_app()
             {
-                self.open_win(a);
+                self.launch_local(a);
             } else {
                 self.open(l.target.clone());
             }
@@ -270,7 +290,7 @@ impl State {
                     if self.shell
                         && let Some(a) = l.local_app()
                     {
-                        self.open_win(a);
+                        self.launch_local(a);
                     } else {
                         self.open(l.target.clone());
                     }
@@ -316,7 +336,7 @@ impl State {
                     if self.shell
                         && let Some(a) = l.local_app()
                     {
-                        self.open_win(a);
+                        self.launch_local(a);
                     } else {
                         self.open(l.target.clone());
                     }
@@ -343,6 +363,23 @@ impl State {
             (_, Some(l)) if self.shell => l.local_app(),
             _ => None,
         };
+        if local == Some(Finder) && self.windows_folders() {
+            if let Some(t) = self
+                .tasks
+                .iter()
+                .filter(|t| explorer_task(t))
+                .min_by_key(|t| (Some(t.hwnd) != self.external, t.minimized))
+            {
+                self.effects
+                    .push(if Some(t.hwnd) == self.external && !t.minimized {
+                        Effect::Manage(t.clone(), WindowCommand::Minimize)
+                    } else {
+                        Effect::Focus(t.clone())
+                    });
+                return true;
+            }
+            return false;
+        }
         if let Some(app) = local {
             if self.panel == Panel::Closed && self.external.is_none() && self.active() == Some(app)
             {
@@ -448,6 +485,9 @@ impl State {
         }
     }
     pub fn page(&mut self, pg: Page) {
+        if matches!(pg, Page::PluginLook(_)) {
+            self.addons.island.close();
+        }
         self.open_win(Settings);
         if !self.settings.filter.is_empty() {
             self.settings.filter.clear();
@@ -621,6 +661,14 @@ impl State {
                 self.effects.push(Effect::Input(k, value));
                 return;
             }
+            Slide::Look(which, slot) => {
+                let look = self.pref.look_mut(which);
+                match slot {
+                    LookSlider::Transparency => &mut look.transparency,
+                    LookSlider::Outline => &mut look.outline,
+                    LookSlider::Rounding => &mut look.rounding,
+                }
+            }
             Slide::Size => &mut self.pref.dock_size,
             Slide::Zoom => &mut self.pref.zoom,
             Slide::Glass => &mut self.pref.glass,
@@ -667,6 +715,10 @@ impl State {
             return;
         }
         *setting = v;
+        if let Slide::Look(which, _) = sl {
+            self.look_changed(which);
+            return;
+        }
         if matches!(
             sl,
             Slide::Refraction | Slide::Shine | Slide::IconScale | Slide::Glass
@@ -684,6 +736,13 @@ impl State {
         }
         self.mark();
     }
+    fn look_changed(&mut self, which: Accessory) {
+        match which {
+            Accessory::Island => self.addons.island.dirty = true,
+            Accessory::Weather => self.effects.push(Effect::DesktopChanged),
+        }
+        self.mark();
+    }
     pub fn dispatch(&mut self, act: Act, rect: Rect) {
         let menu = match self.panel {
             Panel::Menu(m) => Some(m),
@@ -693,6 +752,20 @@ impl State {
             self.dismiss();
         }
         match act {
+            Act::Addon(i) => self.toggle_addon(i),
+            Act::Look(which, option) => {
+                let look = self.pref.look_mut(which);
+                match option {
+                    LookChoice::Layout(n) => look.layout = n.min(2),
+                    LookChoice::Palette(n) => look.palette = n.min(3),
+                    LookChoice::Material(n) => look.material = n.min(2),
+                    LookChoice::Reset => *look = AccessoryLook::default(),
+                }
+                self.look_changed(which);
+            }
+            Act::Island(cmd) => self.island_command(cmd),
+            Act::SetCity => self.set_city(),
+            Act::DropWindows => self.addons.drop_all = true,
             Act::GlassPlugin => self.toggle_glass(),
             Act::Finish(v) => {
                 self.pref.style.finish = v.min(2);
@@ -814,6 +887,7 @@ impl State {
                 1 => self.launch_app(Calendar),
                 2 => self.launch_app(Reminders),
                 crate::now_playing::MUSIC_WIDGET => self.launch_app(Music),
+                crate::addons::WEATHER_WIDGET => self.page(Page::PluginLook(Accessory::Weather)),
                 _ => self.page(Page::Power),
             },
             Act::MusicStyle(i) => {
@@ -829,6 +903,7 @@ impl State {
                 }
                 self.pref.widget_pos = [None; 4];
                 self.pref.music_pos = None;
+                self.pref.weather_pos = None;
                 self.effects.push(Effect::DesktopChanged);
                 self.mark();
             }
@@ -924,6 +999,13 @@ impl State {
                 }
             }
             Act::Page(pg) => self.page(pg),
+            #[cfg(windows)]
+            Act::FileManager(finder) => {
+                if self.pref.route_folders != finder {
+                    self.toggle(Toggle::FolderRouting);
+                    self.effects.push(Effect::Resize);
+                }
+            }
             Act::Toggle(v) => self.toggle(v),
             Act::Media(verb) => self.effects.push(Effect::Job(Job::Media(verb))),
             Act::Theme(v) => {
@@ -1524,8 +1606,21 @@ impl State {
         self.set_offset(Scroll::Preview, 0.);
         self.effects.push(Effect::Job(Job::Quick(file)));
     }
+    fn open_directory(&mut self, path: PathBuf) {
+        self.dismiss();
+        self.work.editor = Editor::default();
+        if self.windows_folders() {
+            self.effects
+                .push(Effect::FileOp(crate::fileops::Request::Explorer(path)));
+        } else {
+            self.open_win(Finder);
+            self.read(Finder, path, true);
+        }
+    }
     fn open_file(&mut self, a: App, file: File) {
-        if file.kind == Kind::Dir {
+        if file.kind == Kind::Dir && a == Finder {
+            self.open_directory(file.path);
+        } else if file.kind == Kind::Dir {
             self.open_win(a);
             self.read(a, file.path, true);
         } else if a == Photos && file.kind == Kind::Image {
@@ -1634,16 +1729,12 @@ impl State {
             }
             F::Open if menu == Some(Menu::FolderLink) => {
                 if let Some(path) = self.menu_folder.take() {
-                    self.open_win(Finder);
-                    self.work.editor = Editor::default();
-                    self.read(Finder, path, true);
+                    self.open_directory(path);
                 }
             }
             F::Sidebar(i) => {
                 if let Some(path) = self.folder_at(i).cloned() {
-                    self.open_win(Finder);
-                    self.work.editor = Editor::default();
-                    self.read(Finder, path, true);
+                    self.open_directory(path);
                 }
             }
 
@@ -1703,9 +1794,8 @@ impl State {
                 }
             }
             F::New => {
-                if menu == Some(Menu::Desktop) {
-                    self.file_cmd(F::Sidebar(1), None);
-                } else {
+                self.work.new_on_desktop = menu == Some(Menu::Desktop);
+                if !self.work.new_on_desktop {
                     self.open_win(Finder);
                 }
                 self.browser.rename = None;
@@ -1734,13 +1824,19 @@ impl State {
                         )));
                     return;
                 }
-                let base = &self.finder.path;
+                let base = if self.work.new_on_desktop {
+                    &self.desktop.path
+                } else {
+                    &self.finder.path
+                };
                 if !base.is_absolute() || self.demo {
                     return;
                 }
                 if std::fs::create_dir(base.join(name)).is_ok() {
                     self.dismiss();
-                    self.file_cmd(F::Refresh, None);
+                    if !self.work.new_on_desktop {
+                        self.file_cmd(F::Refresh, None);
+                    }
                     if self.pref.show_desktop
                         && let Some(p) = self.folders.get(1).cloned()
                     {
@@ -1801,14 +1897,11 @@ impl State {
                 self.mark();
             }
             F::Explorer => {
-                #[cfg(target_os = "linux")]
                 let path = if self.on_desktop {
                     self.desktop.path.clone()
                 } else {
                     self.folder_for(app).path.clone()
                 };
-                #[cfg(windows)]
-                let path = self.folder_for(app).path.clone();
                 if path.is_absolute() {
                     if self.shell {
                         self.effects
@@ -1931,6 +2024,13 @@ impl State {
             }
             Field::Todo => self.work.todo = out,
             Field::NewFolder => self.work.folder_name = out,
+            Field::City => {
+                let city: String = out.chars().take(90).collect();
+                if city.len() < out.len() {
+                    self.work.editor.jump(city.len(), false);
+                }
+                self.addons.city = city;
+            }
             Field::Address => self.work.addr = out,
             Field::Web => self.work.web = out,
             Field::Timer => {
@@ -1957,6 +2057,7 @@ impl State {
             return;
         }
         match self.work.editor.focus {
+            Some(Field::City) => self.set_city(),
             Some(Field::Address) => {
                 #[cfg(windows)]
                 let path = PathBuf::from(self.work.addr.trim().trim_matches('"'));

@@ -53,7 +53,7 @@ fn restore(h: HWND, owner: u32) {
     }
 }
 
-pub(super) struct Lease {
+pub(in crate::host::session) struct Lease {
     source: HWND,
     controller: HWND,
     owner: u32,
@@ -63,7 +63,7 @@ impl Lease {
     // Prepare the layered style before showing the preview. A foreign
     // window can take a full frame to handle WM_STYLECHANGING. Until that
     // returns, only the real, moving application may be visible.
-    pub(super) fn prepare(source: HWND, controller: HWND) -> Result<Self> {
+    pub(in crate::host::session) fn prepare(source: HWND, controller: HWND) -> Result<Self> {
         let owner = std::process::id();
         unsafe {
             let ex = GetWindowLongPtrW(source, GWL_EXSTYLE);
@@ -92,7 +92,7 @@ impl Lease {
             Ok(lease)
         }
     }
-    pub(super) fn fade(&self) -> Result<()> {
+    pub(in crate::host::session) fn fade(&self) -> Result<()> {
         if !tagged(self.source, self.owner) {
             return Err(E_FAIL.into());
         }

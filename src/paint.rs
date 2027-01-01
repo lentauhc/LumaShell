@@ -67,6 +67,7 @@ pub struct Canvas {
     layouts: RefCell<HashMap<CacheKey, TextRun>>,
     layers: RefCell<Vec<ID2D1Layer>>,
     depth: std::cell::Cell<usize>,
+    pub text_shadow: std::cell::Cell<f32>,
     pub search_caret: std::cell::Cell<Option<(Rect, Color, bool)>>,
 }
 pub type Bitmap = ID2D1Bitmap;
@@ -277,6 +278,7 @@ impl Canvas {
                 layouts: Default::default(),
                 layers: Default::default(),
                 depth: Default::default(),
+                text_shadow: Default::default(),
                 search_caret: Default::default(),
             })
         }
@@ -672,6 +674,15 @@ impl Canvas {
     }
     pub fn place(&self, run: &TextRun, p: Point, c: Color) {
         unsafe {
+            let shade = self.text_shadow.get();
+            if shade > 0. {
+                self.target.DrawTextLayout(
+                    pt(p.x, p.y + 1.).v(),
+                    &run.layout,
+                    self.ink(BLACK.a(shade * c.1)),
+                    D2D1_DRAW_TEXT_OPTIONS_NONE,
+                );
+            }
             self.target.DrawTextLayout(
                 p.v(),
                 &run.layout,
@@ -694,6 +705,17 @@ impl Canvas {
             End => b.end() - run.width,
         };
         self.place(&run, pt(x, b.cy() - run.height / 2.), c);
+    }
+    // Never retain clipboard previews in the text layout cache.
+    pub fn private_txt(&self, s: &str, b: Rect, sz: f32, c: Color) {
+        self.txt(s, b, sz, c);
+        self.layouts.borrow_mut().remove(&CacheKey(
+            s.to_owned(),
+            sz.to_bits(),
+            b.w.max(1.).ceil().to_bits(),
+            Normal,
+            false,
+        ));
     }
     pub fn txt(&self, s: &str, b: Rect, sz: f32, c: Color) {
         self.label(s, b, sz, Normal, c, Start)

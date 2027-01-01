@@ -52,6 +52,7 @@ use surfaces::{Display, Role, Role::*};
 struct PlatformState {
     tasks: Vec<platform::Task>,
     active: isize,
+    attention: HashSet<isize>,
     name: String,
     fullscreen: HashSet<usize>,
     covered: HashSet<usize>,
@@ -134,7 +135,12 @@ fn dedicated() -> bool {
     std::env::var_os("LUMA_SESSION").is_some_and(|v| v == "1")
 }
 
+#[path = "extras.rs"]
+mod extras;
+mod sway_gravity;
+use crate::addons::LIGHT;
 struct Host {
+    extras: extras::Runtime,
     state: State,
     art: Art,
     canvas: Canvas,
@@ -204,6 +210,7 @@ impl Host {
         state.init_plugins();
         state.system = platform::Machine::detect();
         state.folders = platform::folders();
+        state.init_addons();
         state.load_glass();
         state.input = crate::settings_db::InputValues::current();
         state.effects.push(Effect::Job(Job::Settings));
@@ -257,6 +264,7 @@ impl Host {
             monitors: Vec::new(),
             files_at: None,
             _app_monitor: app_monitor,
+            extras: Default::default(),
             updates: Default::default(),
             update_available: false,
             wallpaper: Default::default(),
@@ -280,6 +288,7 @@ impl Host {
     }
     fn build(&mut self) -> Result {
         self.views.clear();
+        self.state.addons.gravity = Default::default();
         self.state.pressed = None;
         self.state.layout.monitors = self.displays.iter().map(|d| d.rect).collect();
         self.state.layout.slots.clear();
@@ -391,6 +400,7 @@ impl Host {
                         for v in &mut self.views {
                             v.dirty |= match v.role {
                                 Desktop => s.pref.music_widget,
+                                Island => true,
                                 Client(Music) | Windowed => true,
                                 Client(Settings) => s.settings.page == Page::Widgets,
                                 Overlay => s.panel == Panel::Center,
@@ -473,6 +483,9 @@ impl Host {
                         v.dirty |= v.role.bar() || v.role == Overlay;
                     }
                 }
+                if let Some(&id) = p.attention.difference(&self.platform.attention).next() {
+                    s.island_attention(id);
+                }
                 self.platform = p;
                 self.snapshot = Instant::now();
                 self.need_tasks = false;
@@ -516,6 +529,7 @@ impl Host {
                 let minute = t.day != s.time.day || t.h != s.time.h || t.m != s.time.m;
                 for v in &mut self.views {
                     v.dirty |= match v.role {
+                        Island => minute,
                         Top => s.pref.seconds || minute,
                         Desktop => s.pref.widgets[0] || minute && s.pref.widgets.iter().any(|v| *v),
                         Client(Clock | Monitor) | Windowed => true,
@@ -612,10 +626,14 @@ impl Host {
         }
         let s = &mut self.state;
         let selected = self.selected;
+        let island = s.addons.island_on() && s.panel == Panel::Closed;
+        let cursor = s.addons.sprites.cursor.filter(|_| s.addons.on(LIGHT));
         self.views.retain(|v| match v.role {
             Client(a) => s.win(a).is_some() || s.leaving.as_ref().is_some_and(|l| l.win.app == a),
             Overlay => s.panel != Panel::Closed && v.display == selected,
-            Notice => s.toast.is_some() && v.display == selected,
+            Island => island && v.display == self.primary,
+            Firefly => s.addons.on(LIGHT),
+            Notice => !island && s.toast.is_some() && v.display == selected,
             Update => self.update_available && v.display == self.primary,
             _ => true,
         });
@@ -623,7 +641,9 @@ impl Host {
         if s.panel != Panel::Closed {
             needed.push(Overlay);
         }
-        if s.toast.is_some() {
+        if island {
+            needed.push(Island)
+        } else if s.toast.is_some() {
             needed.push(Notice);
         }
         if self.update_available {
@@ -633,13 +653,22 @@ impl Host {
             if self.views.iter().all(|v| v.role != role) {
                 self.add(
                     role,
-                    if role == Update {
+                    if matches!(role, Island | Update) {
                         self.primary
                     } else {
                         selected
                     },
                 )?;
             }
+        }
+        if let Some(d) = cursor
+            && d < self.displays.len()
+            && !self
+                .views
+                .iter()
+                .any(|v| v.role == Firefly && v.display == d)
+        {
+            self.add(Firefly, d)?;
         }
         let s = &mut self.state;
         let focus = s.request_focus.take();
@@ -654,7 +683,8 @@ impl Host {
             d.apply(s);
             let hidden = full.contains(&v.display);
             let show = match v.role {
-                Dock | Top | Update | Notice => !hidden,
+                Firefly => !hidden && s.addons.sprites.cursor == Some(v.display),
+                Dock | Top | Update | Notice | Island => !hidden,
                 _ => true,
             };
             if let Client(a) = v.role {
@@ -734,6 +764,7 @@ impl Host {
         self.views
             .iter()
             .any(|v| v.visible && !v.minimized && (v.animating || v.dirty || v.transition))
+            || self.state.addons.frame
             || self.wallpaper.running(&self.state)
             || self.state.leaving.is_some()
             || self.state.work.watch.since.is_some() && self.state.active() == Some(Clock)
@@ -748,6 +779,7 @@ impl Host {
         }
         self.replies();
         self.tick();
+        self.process_addons();
         self.effects()?;
         if self.done {
             return Ok(());

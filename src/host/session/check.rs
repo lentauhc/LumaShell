@@ -83,6 +83,9 @@ pub(super) fn run(shell: &mut Session, dir: &Path) -> TestResult {
         shell.pump()?;
         std::thread::sleep(Duration::from_millis(15));
     }
+    if std::env::args_os().any(|s| s == "--desktop-plugins-test") {
+        return desktop_plugins(shell, dir);
+    }
     if std::env::args_os().any(|s| s == "--fx-test") {
         return window_effects(shell, dir);
     }
@@ -312,6 +315,20 @@ pub(super) fn run(shell: &mut Session, dir: &Path) -> TestResult {
     let target = shell.target;
     let f = shell.test_view(Client(Finder), target)?;
     let p = shell.test_view(Client(Settings), target)?;
+    let folder = std::path::absolute(dir)?;
+    ensure(
+        routing::send_folder(shell.host.hwnd, &folder) && routing::take_folders() == [folder],
+        "direct folder IPC",
+    )?;
+    shell.host.state.page(Page::Shell);
+    shell.repaint(true);
+    shell.pump()?;
+    shell.save_view(p, &dir.join("FileManager.png"))?;
+    shell.click(p, Act::FileManager(false))?;
+    ensure(shell.host.state.windows_folders(), "Explorer selected")?;
+    shell.click(p, Act::FileManager(true))?;
+    ensure(shell.host.state.pref.route_folders, "Finder selected")?;
+    report += "PASS direct folder IPC and Finder / Explorer settings switch in both directions\n";
     ensure(
         shell.views[f].hwnd != shell.views[p].hwnd,
         "clients must have distinct HWNDs",
@@ -981,9 +998,28 @@ fn window_effects(shell: &mut Session, dir: &Path) -> TestResult {
     shell.views[idx].render = true;
     shell.pump()?;
     shell.save_view(idx, &dir.join("plugins.png"))?;
-    shell.host.state.set_offset(Scroll::Prefs, 342.);
-    shell.views[idx].render = true;
-    shell.pump()?;
+    // Walk through overlapping viewports: the amount of content both
+    // above and below these controls varies with the installed plugins.
+    let bottom = shell.views[idx].scroll_limit(Scroll::Prefs);
+    let mut offset = 0.;
+    loop {
+        let visible = |act| {
+            shell.views[idx]
+                .hits()
+                .iter()
+                .any(|hit| hit.act == act && hit.rect.h >= 21.)
+        };
+        if visible(Act::WindowMotion(crate::transition::Style::Dust))
+            && visible(Act::Toggle(Toggle::AnimateApps))
+        {
+            break;
+        }
+        ensure(offset < bottom, "motion controls are unreachable")?;
+        offset = (offset + 150.).min(bottom);
+        shell.host.state.set_offset(Scroll::Prefs, offset);
+        shell.views[idx].render = true;
+        shell.pump()?;
+    }
     for style in [
         crate::transition::Style::Dust,
         crate::transition::Style::Fade,
@@ -1155,5 +1191,146 @@ fn window_effects(shell: &mut Session, dir: &Path) -> TestResult {
     )?;
     report += "One fixed layer through 5 direction changes, pause, resume and release.\nNo live motion after cancellation or disable.\n";
     std::fs::write(dir.join("fx.txt"), report)?;
+    Ok(())
+}
+
+// Use the actual native backing stores but only synthetic history. TESTING
+// suppresses clipboard watching, AppBars and changes to third-party windows.
+fn desktop_plugins(shell: &mut Session, dir: &Path) -> TestResult {
+    use crate::addons::{CLIP, Command as Cmd, FILES};
+    let s = &mut shell.host.state;
+    s.pref.addons.fill(true);
+    s.pref.motion = false;
+    s.init_addons();
+    for (i, name) in FILES.iter().enumerate() {
+        ensure(s.addons.on(i), name)?;
+    }
+    s.record_clip("First test entry".into());
+    s.record_clip("Second test entry".into());
+    s.toast = None;
+    shell.pump()?;
+    let island = shell.test_view(Island, 0)?;
+    ensure(shell.views[island].visible, "island not visible")?;
+    let d = shell
+        .host
+        .state
+        .addons
+        .sprites
+        .cursor
+        .ok_or("missing cursor")?;
+    let i = shell.test_view(Firefly, d)?;
+    let v = &shell.views[i];
+    let style = unsafe { GetWindowLongPtrW(v.hwnd, GWL_EXSTYLE) };
+    ensure(
+        style & WS_EX_TRANSPARENT.0 as isize != 0 && v.hits().is_empty(),
+        "companion accepts input",
+    )?;
+    v.canvas.save(&dir.join("Companion.png"))?;
+    shell.click(island, Act::Island(Cmd::History))?;
+    ensure(
+        shell.host.state.addons.island.history,
+        "clipboard did not expand",
+    )?;
+    shell.views[island].canvas.save(&dir.join("History.png"))?;
+    shell.click(island, Act::Island(Cmd::Clear))?;
+    ensure(
+        shell.host.state.addons.island.entries.is_empty(),
+        "could not clear clipboard history",
+    )?;
+    shell.click(island, Act::Island(Cmd::History))?;
+    ensure(
+        shell.views[island]
+            .hits()
+            .iter()
+            .any(|h| h.act == Act::App(Music)),
+        "no player controls",
+    )?;
+    let look = Page::PluginLook(Accessory::Island);
+    shell.click(island, Act::Page(look))?;
+    ensure(
+        shell.host.state.settings.page == look && !shell.host.state.addons.island.open,
+        "island settings shortcut",
+    )?;
+    let settings = shell.test_view(Client(Settings), 0)?;
+    ensure(
+        shell.views[settings]
+            .hits()
+            .iter()
+            .any(|hit| hit.act == Act::Look(Accessory::Island, LookChoice::Palette(0))),
+        "missing island styles",
+    )?;
+    shell.host.state.status.ac = !shell.host.state.status.ac;
+    shell.process_addons();
+    ensure(
+        shell.host.state.addons.island.event.is_some(),
+        "missing power event",
+    )?;
+    shell.fullscreen = vec![true; shell.screens.len()];
+    shell.render()?;
+    ensure(
+        !shell
+            .views
+            .iter()
+            .any(|v| matches!(v.role, Island | Firefly) && v.visible),
+        "fullscreen leaked overlays",
+    )?;
+    shell.fullscreen.fill(false);
+    shell.prepare(0);
+    shell.host.state.open_win(Settings);
+    let w = shell.host.state.window_mut(Settings).unwrap();
+    w.b = r(100., 60., 650., 375.);
+    w.previous = None;
+    w.tile = None;
+    shell.sync()?;
+    shell.render()?;
+    let idx = shell.test_view(Client(Settings), 0)?;
+    let initial = shell.views[idx].rc;
+    shell.extras.release = Some(shell.views[idx].hwnd.0 as isize);
+    let start = Instant::now();
+    let mut last = initial.top;
+    let mut bounced = false;
+    let mut frames = 0;
+    loop {
+        shell.process_addons();
+        shell.sync()?;
+        shell.render()?;
+        let y = shell.views[idx].rc.top;
+        bounced |= y < last;
+        frames += 1;
+        last = y;
+        if !shell.host.state.addons.gravity.running() || start.elapsed().as_secs() > 4 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(14));
+    }
+    ensure(last > initial.top && bounced, "gravity did not bounce")?;
+    ensure(
+        !shell.host.state.addons.gravity.running(),
+        "gravity did not settle",
+    )?;
+    let s = &mut shell.host.state;
+    s.toggle_addon(CLIP);
+    for i in 0..FILES.len() {
+        if s.addons.on(i) {
+            s.toggle_addon(i)
+        }
+    }
+    shell.process_addons();
+    shell.sync()?;
+    ensure(
+        !shell
+            .views
+            .iter()
+            .any(|v| matches!(v.role, Island | Firefly)),
+        "retained addon surface",
+    )?;
+    std::fs::write(
+        dir.join("desktop-plugins.txt"),
+        format!(
+            "PASS {} screens / 5 packs / history, player, styles, power, fullscreen, click-through / gravity {frames} frames from {} to {last} / teardown",
+            shell.screens.len(),
+            initial.top
+        ),
+    )?;
     Ok(())
 }

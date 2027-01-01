@@ -25,7 +25,11 @@ const NAMES: [&str; PLUGIN_COUNT] = [
     "LumaClicks.dll",
 ];
 fn tag(i: usize) -> &'static str {
-    if i < 2 { "v2.2.0" } else { "v2.3.0" }
+    match i {
+        0 => "v2.5.0",
+        1 => "v2.2.0",
+        _ => "v2.3.0",
+    }
 }
 const LIMIT: usize = 4 * 1024 * 1024;
 fn digest(i: usize) -> &'static str {
@@ -62,14 +66,42 @@ fn checked(i: usize) -> Option<fs::File> {
     file.read_to_end(&mut bytes).ok()?;
     updates::matches_digest(&bytes, digest(i)).then_some(file)
 }
+fn local_tray(downloads: Option<&PathBuf>) -> Option<Vec<u8>> {
+    if cfg!(test) || TESTING.get() {
+        return None;
+    }
+    let exe = std::env::current_exe().ok()?;
+    read_tray_from(exe.parent()?, downloads)
+}
+fn read_tray_from(folder: &std::path::Path, downloads: Option<&PathBuf>) -> Option<Vec<u8>> {
+    [folder.join("Plugins"), folder.to_owned()]
+        .iter()
+        .chain(downloads)
+        .find_map(|dir| {
+            let p = dir.join(NAMES[0]);
+            if !p.is_absolute() || !p.symlink_metadata().ok()?.is_file() {
+                return None;
+            }
+            let mut bytes = Vec::new();
+            fs::File::open(p)
+                .ok()?
+                .take(LIMIT as u64 + 1)
+                .read_to_end(&mut bytes)
+                .ok()?;
+            updates::matches_digest(&bytes, digest(0)).then_some(bytes)
+        })
+}
 fn fetch(i: usize) -> Option<()> {
     let url = format!(
         "/lentauhc/LumaShell/releases/download/{}/{}",
-        tag(i),
+        if i == 0 { "v2.5.1" } else { tag(i) },
         NAMES[i]
     );
     let bytes = updates::get("github.com", &url, LIMIT)?;
-    if !updates::matches_digest(&bytes, digest(i)) {
+    save_plugin(i, &bytes)
+}
+fn save_plugin(i: usize, bytes: &[u8]) -> Option<()> {
+    if !updates::matches_digest(bytes, digest(i)) {
         return None;
     }
     let p = path(i);
@@ -79,7 +111,7 @@ fn fetch(i: usize) -> Option<()> {
     fs::create_dir_all(p.parent()?).ok()?;
     let tmp = p.with_extension(format!("{}.tmp", std::process::id()));
     let mut file = fs::File::create_new(&tmp).ok()?;
-    let result = file.write_all(&bytes).and_then(|_| file.sync_all());
+    let result = file.write_all(bytes).and_then(|_| file.sync_all());
     drop(file);
     if result.and_then(|_| fs::rename(&tmp, &p)).is_err() {
         let _ = fs::remove_file(tmp);
@@ -118,12 +150,84 @@ impl EffectLib {
     }
 }
 type Buttons = Vec<(u64, String)>;
+enum TrayReply {
+    Native,
+    Buttons(Buttons),
+    Empty,
+}
+
+fn tray_request(wanted: Option<u64>, x: i32, y: i32) -> Option<TrayReply> {
+    // UI Automation can block in an external provider. Isolate it from Luma
+    // and bound the lifetime of this one helper, even if Explorer restarts.
+    use std::process::Stdio;
+    let _guard = checked(0)?;
+    let mut cmd = Command::new(path(0));
+    cmd.creation_flags(0x08000000)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    if let Some(id) = wanted {
+        std::thread::sleep(Duration::from_millis(80));
+        cmd.arg(id.to_string());
+    } else if cfg!(test) {
+        cmd.arg("--list");
+    } else {
+        cmd.arg("--open").arg(x.to_string()).arg(y.to_string());
+    }
+    let mut child = cmd.spawn().ok()?;
+    let pipe = child.stdout.take()?;
+    let reader = std::thread::Builder::new()
+        .spawn(move || {
+            let mut bytes = Vec::new();
+            pipe.take(128 * 1024).read_to_end(&mut bytes).ok()?;
+            String::from_utf8(bytes).ok()
+        })
+        .ok();
+    let start = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if !status.success() {
+                    return None;
+                }
+                break;
+            }
+            Ok(None) if start.elapsed() < Duration::from_secs(4) && reader.is_some() => {
+                std::thread::sleep(Duration::from_millis(18))
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+    let output = reader?.join().ok()??;
+    if wanted.is_some() || output.lines().any(|v| v == "overflow") {
+        return Some(TrayReply::Native);
+    }
+    let buttons: Buttons = output
+        .lines()
+        .filter_map(|line| {
+            let (id, label) = line.split_once('\t')?;
+            if label.trim().is_empty() {
+                return None;
+            }
+            Some((id.parse().ok()?, label.chars().take(65).collect()))
+        })
+        .collect();
+    Some(if buttons.is_empty() {
+        TrayReply::Empty
+    } else {
+        TrayReply::Buttons(buttons)
+    })
+}
 #[derive(Default)]
 pub(crate) struct Plugins {
     installed: [bool; PLUGIN_COUNT],
     enabled: [bool; PLUGIN_COUNT],
     jobs: [Option<JoinHandle<Option<()>>>; PLUGIN_COUNT],
-    tray: Option<JoinHandle<Option<Buttons>>>,
+    tray: Option<JoinHandle<Option<TrayReply>>>,
     pub buttons: Buttons,
     libs: [Option<EffectLib>; PLUGIN_COUNT],
     player: Option<audio::Player>,
@@ -199,7 +303,11 @@ impl Plugins {
 impl State {
     pub fn init_plugins(&mut self) {
         for i in 0..PLUGIN_COUNT {
-            self.plugins.installed[i] = checked(i).is_some();
+            self.plugins.installed[i] = checked(i).is_some()
+                || (i == 0
+                    && local_tray(self.folders.get(3))
+                        .and_then(|bytes| save_plugin(0, &bytes))
+                        .is_some());
             self.plugins
                 .apply(i, self.pref.plugins[i] && self.plugins.installed[i]);
         }
@@ -207,6 +315,14 @@ impl State {
     pub fn plugin_action(&mut self, i: usize) {
         if i >= PLUGIN_COUNT || TESTING.get() || self.plugins.busy(i) {
             return;
+        }
+        if i == 0
+            && !self.plugins.installed(0)
+            && local_tray(self.folders.get(3))
+                .and_then(|bytes| save_plugin(0, &bytes))
+                .is_some()
+        {
+            self.plugins.installed[0] = true;
         }
         if !self.plugins.installed(i) {
             self.plugins.jobs[i] = std::thread::Builder::new().spawn(move || fetch(i)).ok();
@@ -242,31 +358,8 @@ impl State {
             self.plugins.buttons.clear();
         }
         self.plugins.tray = std::thread::Builder::new()
-            .spawn(move || {
-                let _guard = checked(0)?;
-                let mut cmd = Command::new(path(0));
-                cmd.creation_flags(0x08000000);
-                if let Some(id) = wanted {
-                    // Allow the launch overlay to close before invoking Explorer.
-                    std::thread::sleep(Duration::from_millis(100));
-                    cmd.arg(id.to_string())
-                        .arg(x.to_string())
-                        .arg(y.to_string());
-                }
-                let out = cmd.output().ok()?;
-                if !out.status.success() {
-                    return None;
-                }
-                Some(
-                    String::from_utf8_lossy(&out.stdout)
-                        .lines()
-                        .filter_map(|line| {
-                            let (id, label) = line.split_once('\t')?;
-                            Some((id.parse().ok()?, label.chars().take(65).collect()))
-                        })
-                        .collect(),
-                )
-            })
+            .name("luma-tray".into())
+            .spawn(move || tray_request(wanted, x, y))
             .ok();
     }
     pub fn poll_plugins(&mut self) -> bool {
@@ -295,19 +388,29 @@ impl State {
             }
         }
         if self.plugins.tray.as_ref().is_some_and(|j| j.is_finished()) {
-            if let Some(buttons) = self
+            let response = self
                 .plugins
                 .tray
                 .take()
                 .and_then(|j| j.join().ok())
-                .flatten()
-            {
-                self.plugins.buttons = buttons;
-            } else {
-                self.notify(
-                    self.t("Трей Windows недоступен", "Windows tray unavailable"),
-                    None,
-                );
+                .flatten();
+            if self.plugins.active(0) && self.panel == Panel::Closed {
+                match response {
+                    Some(TrayReply::Native) => {}
+                    Some(TrayReply::Buttons(buttons)) => {
+                        self.plugins.buttons = buttons;
+                        self.panel = Panel::Menu(Menu::Tray);
+                        self.panel_since = Instant::now();
+                    }
+                    Some(TrayReply::Empty) => self.notify(
+                        self.t("В трее нет скрытых значков", "No hidden tray icons"),
+                        None,
+                    ),
+                    None => self.notify(
+                        self.t("Трей Windows недоступен", "Windows tray unavailable"),
+                        None,
+                    ),
+                }
             }
             changed = true;
         }
@@ -355,7 +458,10 @@ mod tests {
     #[test]
     #[ignore = "requires release plugin artifacts in LUMA_TEST_PLUGIN_DIR"]
     fn compiled_plugins() {
-        assert!(std::env::var_os("LUMA_TEST_PLUGIN_DIR").is_some());
+        let dir = PathBuf::from(std::env::var_os("LUMA_TEST_PLUGIN_DIR").unwrap());
+        assert!(read_tray_from(&dir, None).is_some());
+        assert!(read_tray_from(&dir.join("no-user-files"), Some(&dir)).is_some());
+        assert!(read_tray_from(&dir.join("no-user-files"), None).is_none());
         let mut s = crate::showcase::fixture();
         s.pref.plugins = [false; PLUGIN_COUNT];
         s.init_plugins();
@@ -368,13 +474,14 @@ mod tests {
         assert!((s.plugins.sample(2, 0, 0.7) - 1.).abs() < 0.07);
         assert!(s.plugins.sample(3, 3, 0.15) < 0.);
         audio::test_waveforms(&EffectLib::load(4).unwrap());
-        s.tray_action(None);
-        let start = Instant::now();
-        while s.plugins.tray_pending() && start.elapsed().as_secs() < 10 {
-            std::thread::sleep(Duration::from_millis(25));
+        // Reading the provider must never open the user's flyout in a test.
+        assert!(tray_request(None, 0, 0).is_some());
+        s.dispatch(Act::Panel(Panel::Menu(Menu::Tray)), Rect::default());
+        assert_eq!(s.panel, Panel::Closed);
+        while s.plugins.tray_pending() {
+            std::thread::sleep(Duration::from_millis(20));
             s.poll_plugins();
         }
-        assert!(!s.plugins.buttons.is_empty());
         for i in 0..PLUGIN_COUNT {
             s.plugin_action(i);
             assert!(!s.plugins.active(i));

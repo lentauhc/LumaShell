@@ -3,7 +3,10 @@ use crate::now_playing::{MUSIC_WIDGET, STYLES};
 impl Ui<'_> {
     pub(super) fn widgets(&self) {
         let s = self.s;
-        if !s.pref.widgets.contains(&true) && !s.pref.music_widget {
+        if !s.pref.widgets.contains(&true)
+            && !s.pref.music_widget
+            && !s.addons.on(crate::addons::WEATHER)
+        {
             return;
         }
         let area = s.work_area().inset(12.);
@@ -26,6 +29,39 @@ impl Ui<'_> {
             n += 1;
             self.widget(i, b, true);
             self.region(b, Act::Widget(i));
+        }
+        if s.addons.on(crate::addons::WEATHER) {
+            let (width, height) = match s.pref.weather_look.layout {
+                0 => (212., 104.),
+                2 => (294., 198.),
+                _ => (244., 158.),
+            };
+            let (w, h) = (area.w.min(width), area.h.min(height));
+            let (x, y) = s
+                .pref
+                .weather_pos
+                .map(|[a, b]| {
+                    (
+                        a.clamp(0., 1.) * (area.w - w),
+                        b.clamp(0., 1.) * (area.h - h),
+                    )
+                })
+                .unwrap_or_else(|| {
+                    let below = n.div_ceil(2) as f32 * (size + 15.);
+                    let music = if s.pref.music_widget {
+                        STYLES[s.pref.music_style.min(STYLES.len() - 1)].3 + 15.
+                    } else {
+                        0.
+                    };
+                    if below + music + h <= area.h {
+                        (0., below + music)
+                    } else {
+                        ((area.w - w).clamp(0., 416.), 0.)
+                    }
+                });
+            let b = area.sub(x, y, w, h);
+            self.weather(b);
+            self.region(b, Act::Widget(crate::addons::WEATHER_WIDGET));
         }
         if s.pref.music_widget {
             let i = s.pref.music_style.min(STYLES.len() - 1);

@@ -200,7 +200,14 @@ impl Ui<'_> {
             self.dock();
         }
         self.popup();
-        self.toast();
+        if s.addons.island_on() && s.panel == Panel::Closed {
+            self.island()
+        } else {
+            self.toast();
+        }
+        if s.addons.on(crate::addons::LIGHT) && s.addons.sprites.cursor.is_some() {
+            self.firefly();
+        }
     }
     pub(super) fn popup(&self) {
         let s = self.s;
@@ -417,7 +424,12 @@ impl Ui<'_> {
             "\u{e712}",
         );
         item(s.pref.focus, Panel::Center, 33., "\u{e708}");
-        let available = x;
+        // Reserve the expanded capsule so menu labels never slide under it.
+        let available = if s.addons.island_on() && !s.island_below_menu() {
+            x.min(band.cx() - 192.)
+        } else {
+            x
+        };
         let b = r(8., 1., 39., 32.);
         active(
             b,
@@ -428,7 +440,8 @@ impl Ui<'_> {
         let app = if s.shell && !s.front_name.is_empty() {
             &s.front_name
         } else {
-            s.active().unwrap_or(Finder).title(s.en())
+            s.active()
+                .map_or_else(|| s.title(Icon::Local(Finder)), |a| a.title(s.en()))
         };
         let mut pos = 45.8;
         for (m, label) in [

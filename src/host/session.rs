@@ -10,6 +10,7 @@ use windows::core::{BOOL, HSTRING};
 const FRAME_INTERVAL: Duration = Duration::from_nanos(16_666_667);
 mod background;
 pub(crate) mod brightness;
+mod folder_handler;
 mod fullscreen;
 mod keys;
 mod motion;
@@ -17,7 +18,7 @@ pub(crate) mod plugins;
 pub mod rescue;
 mod routing;
 mod surfaces;
-mod updates;
+pub(crate) mod updates;
 use surfaces::*;
 
 const OWNER_CLASS: PCWSTR = w!("Luma.Shell.Owner.2");
@@ -38,6 +39,8 @@ thread_local! {
     static SURFACE:Cell<isize>=const{Cell::new(0)};
     static DROPS:RefCell<Vec<(HWND,POINT,Vec<PathBuf>)>>=const{RefCell::new(Vec::new())};
     static SHELL_QUEUE:RefCell<Vec<(HWND,Event)>>=const{RefCell::new(Vec::new())};
+    static SHELL_MESSAGE:Cell<u32>=const{Cell::new(0)};
+    static ATTENTION:Cell<isize>=const{Cell::new(0)};
     static TASKBAR_CREATED:Cell<u32>=const{Cell::new(0)};
     static MIN_SIZE:RefCell<Vec<(HWND,POINT)>>=const{RefCell::new(Vec::new())};
 }
@@ -154,6 +157,13 @@ unsafe extern "system" fn session_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 enqueue(h, Event::Close);
                 return LRESULT(0);
             }
+            _ if msg != 0 && msg == SHELL_MESSAGE.get() => {
+                const HSHELL_FLASH: usize = HSHELL_REDRAW as usize | 0x8000;
+                if wp.0 == HSHELL_FLASH {
+                    ATTENTION.set(lp.0)
+                }
+                return LRESULT(0);
+            }
             _ if msg != 0 && msg == TASKBAR_CREATED.get() => {
                 enqueue(h, Event::Hotkey(TRAY_READY));
                 return LRESULT(0);
@@ -234,7 +244,9 @@ fn profile(test: Option<&Path>) -> TestResult<(Prefs, PathBuf)> {
     Ok((p, file))
 }
 
-use Role::{Client, Desktop, Dock, Notice, Overlay, Top, Update};
+use crate::addons::LIGHT;
+use Role::{Client, Desktop, Dock, Firefly, Island, Notice, Overlay, Top, Update};
+pub(super) mod extras;
 #[derive(Clone, Copy)]
 struct Drag {
     hwnd: HWND,
@@ -245,6 +257,7 @@ struct Drag {
     dragged: bool,
 }
 struct Session {
+    extras: extras::Runtime,
     graphics: crate::paint::LauncherDevice,
     host: Host,
     screens: Vec<Display>,
@@ -257,6 +270,7 @@ struct Session {
     keys: Option<keys::Keys>,
     guard: Option<rescue::Guard>,
     router: routing::Router,
+    folder_handler: folder_handler::Registration,
     background: background::Background,
     updates: updates::Updater,
     started: bool,
@@ -286,7 +300,9 @@ impl Drop for Session {
             }
         }
         routing::Router::protect(false);
+        self.folder_handler.set(false);
         self.keys.take();
+        self.extras = Default::default();
         self.motion.take();
         self.external_motion.reset();
         self.jelly.reset();
@@ -325,6 +341,7 @@ impl Session {
         host.state.shell = true;
         if !TESTING.get() {
             host.state.init_plugins();
+            host.state.init_addons();
         }
         host.state.settings.page = Page::Shell;
         host.state.input = crate::settings_db::InputValues::current();
@@ -338,6 +355,7 @@ impl Session {
             screens,
             target: 0,
             views: Vec::new(),
+            extras: Default::default(),
             drag: None,
             motion: None,
             external_motion: Default::default(),
@@ -345,6 +363,7 @@ impl Session {
             keys: None,
             guard: None,
             router: Default::default(),
+            folder_handler: Default::default(),
             background: Default::default(),
             updates: Default::default(),
             started: false,
@@ -425,6 +444,7 @@ impl Session {
     }
     fn build_desktops(&mut self) -> TestResult {
         self.host.art.reset_displays();
+        self.host.state.addons.gravity = Default::default();
         self.motion.take();
         self.external_motion.reset();
         self.jelly.reset();
@@ -483,6 +503,7 @@ impl Session {
             self.router.start();
         }
         self.integrate()?;
+        self.process_addons();
         self.sync()?;
         self.render()?;
         Ok(())
@@ -492,11 +513,17 @@ impl Session {
             return Ok(());
         }
         let s = &mut self.host.state;
-        if s.pref.start_keys && self.keys.is_none() {
-            self.keys = Some(keys::Keys::install(self.host.hwnd)?);
-        } else if !s.pref.start_keys {
+        let mode = (s.pref.start_keys, s.pref.route_folders);
+        if self.keys.as_ref().is_some_and(|k| k.mode != mode) {
             self.keys = None;
         }
+        if (mode.0 || mode.1) && self.keys.is_none() {
+            self.keys = Some(keys::Keys::install(self.host.hwnd, mode)?);
+        }
+        if self.router.enable(s.pref.route_folders) {
+            self.allow_explorer = None;
+        }
+        self.folder_handler.set(s.pref.route_folders);
         if self.host.hotkeys.set(s.pref.hotkeys).is_err() {
             s.pref.hotkeys = false;
             s.mark();
@@ -558,7 +585,7 @@ impl Session {
                 s.page(Page::Dock);
             }
             START => toggle(s, Panel::Launchpad),
-            FINDER => s.open_win(Finder),
+            FINDER => s.launch_app(Finder),
             SETTINGS => s.open_win(Settings),
             SEARCH | 901 => toggle(s, Panel::Spotlight),
             902 => s.dispatch(Act::HideAll, Rect::default()),
@@ -692,6 +719,9 @@ impl Session {
                 };
                 let up = matches!(e, Event::Up(_));
                 self.move_client(idx, &mut drag, actual, up)?;
+                if up && drag.dragged && drag.edges == 0 {
+                    self.extras.release = Some(h.0 as isize);
+                }
                 if !up {
                     self.drag = Some(drag);
                 }
@@ -740,6 +770,9 @@ impl Session {
                 }
                 let p = at(p);
                 let hit = s.hit(p);
+                if role.client().is_some() {
+                    s.addons.gravity.cancel(h.0 as isize);
+                }
                 if let Act::Move(app) | Act::Resize(app, _) = hit.act
                     && let Client(_) = role
                 {
@@ -946,7 +979,8 @@ impl Session {
         let panel = s.panel;
         let previous = old != Panel::Closed;
         let opened = panel != Panel::Closed;
-        let notice = s.toast.is_some();
+        let island = s.addons.island_on() && !opened;
+        let notice = s.toast.is_some() && !island;
         let offer = self.updates.available()
             && !opened
             && !self.fullscreen.first().copied().unwrap_or_default();
@@ -962,6 +996,8 @@ impl Session {
         self.views.retain(|v| match v.role {
             Client(a) => s.win(a).is_some(),
             Overlay => opened && v.display == target,
+            Island => island && v.display == 0,
+            Firefly => s.addons.on(LIGHT),
             Notice => notice && v.display == target,
             Update => offer && v.display == 0,
             _ => true,
@@ -1003,6 +1039,16 @@ impl Session {
         }
         if notice && self.which(Notice, target).is_none() {
             self.add(Notice, target)?;
+        }
+        if island && self.which(Island, 0).is_none() {
+            self.add(Island, 0)?;
+        }
+        if let Some(d) = self.host.state.addons.sprites.cursor
+            && self.host.state.addons.on(LIGHT)
+            && d < self.screens.len()
+            && self.which(Firefly, d).is_none()
+        {
+            self.add(Firefly, d)?;
         }
         self.last_notice = notice;
         if offer && self.which(Update, 0).is_none() {
@@ -1060,6 +1106,16 @@ impl Session {
             }
             let d = self.screens[v.display];
             let mut show = true;
+            if matches!(v.role, Island | Firefly)
+                && (self.fullscreen.get(v.display).copied().unwrap_or(false)
+                    || v.role == Firefly
+                        && self.host.state.addons.sprites.cursor != Some(v.display))
+            {
+                if v.visible {
+                    v.show(false)
+                }
+                continue;
+            }
             if v.role.bar() {
                 let covered = self.fullscreen.get(v.display).copied().unwrap_or(false);
                 show = !covered && (bars || v.role == Top);
@@ -1102,6 +1158,17 @@ impl Session {
         if reinstate && !TESTING.get() {
             for v in &mut self.views {
                 if v.role == Desktop {
+                    unsafe {
+                        let _ = SetWindowPos(
+                            v.hwnd,
+                            Some(HWND_BOTTOM),
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                        );
+                    }
                     v.render = true;
                 }
             }
@@ -1133,7 +1200,7 @@ impl Session {
                 && self.guard.is_some()
                 && !self.host.done,
         );
-        if drew {
+        if drew || self.host.state.addons.frame {
             self.last_frame = frame_start;
         }
         self.bar_refresh = false;
@@ -1263,12 +1330,12 @@ impl Session {
                     self.bar_refresh = true;
                     self.host.render = true;
                 }
-                Effect::Launch(ref path)
-                    if s.pref.route_folders
-                        && Path::new(path).is_absolute()
-                        && Path::new(path).is_dir() =>
-                {
-                    s.route_folder(PathBuf::from(path));
+                Effect::Launch(path) if s.pref.route_folders => {
+                    if let Some(folder) = routing::launch_folder(&path) {
+                        s.route_folder(folder);
+                    } else {
+                        s.effects.push(Effect::Launch(path));
+                    }
                 }
                 e => s.effects.push(e),
             }
@@ -1364,7 +1431,9 @@ impl Session {
             let s = &mut self.host.state;
             let mut external = String::new();
             if !ours && let Some(t) = tasks.iter().find(|t| t.hwnd == fg.0 as isize) {
-                if let Some(p) = s.programs.iter().find(|p| matches_task(p, t)) {
+                if s.windows_folders() && explorer_task(t) {
+                    external = s.title(Icon::Local(Finder)).to_owned();
+                } else if let Some(p) = s.programs.iter().find(|p| matches_task(p, t)) {
                     external = p.name.clone();
                 } else if let Some(exe) = Path::new(&t.file).file_stem() {
                     external = if exe.eq_ignore_ascii_case("ApplicationFrameHost") {
@@ -1456,6 +1525,7 @@ impl Session {
             if media {
                 v.render |= match v.role {
                     Desktop => s.pref.music_widget,
+                    Island => true,
                     Client(Music) => true,
                     Client(Settings) => s.settings.page == Page::Widgets,
                     Overlay => s.panel == Panel::Center,
@@ -1463,6 +1533,7 @@ impl Session {
                 };
             }
             v.render |= match v.role {
+                Island => min || changed,
                 Top => min || sec && s.pref.seconds || changed,
                 Desktop => {
                     sec && s.pref.widgets[0]
@@ -1581,6 +1652,7 @@ impl Session {
             self.repaint(true);
             self.host.render = false;
         }
+        self.process_addons();
         self.sync()?;
         self.render()?;
         self.host.art.release_staging();
@@ -1625,6 +1697,7 @@ impl Session {
             .any(|v| v.visible && !v.minimized && (v.moving || v.render))
             || s.work.watch.since.is_some() && s.active() == Some(Clock);
         let busy = painting
+            || s.addons.frame
             || self.motion.as_ref().is_some_and(|m| m.moving())
             || self.external_motion.delay().is_some()
             || self.bounds_recheck.is_some();
@@ -1634,7 +1707,7 @@ impl Session {
             let mut left = self.motion.as_ref().filter(|fx| fx.moving()).map_or_else(
                 || {
                     self.external_motion.delay().unwrap_or_else(|| {
-                        if painting {
+                        if painting || s.addons.frame {
                             FRAME_INTERVAL.saturating_sub(self.last_frame.elapsed())
                         } else {
                             FRAME_INTERVAL
@@ -1663,6 +1736,15 @@ impl Session {
                 }
             }
             left.as_micros().div_ceil(1000) as u32
+        } else if self.router.pending() {
+            12
+        } else if s.addons.island_on()
+            && s.track.playing
+            && s.pref.motion
+            && !s.addons.island.open
+            && !self.fullscreen.first().copied().unwrap_or(false)
+        {
+            60
         } else if self.host.pending_files || self.host.pending_icons {
             45
         } else if s.pref.hide {
@@ -1683,19 +1765,37 @@ mod operations;
 pub fn live_test(dir: &Path) -> TestResult {
     live::run(dir)
 }
+pub fn open_directory(path: &Path) -> TestResult {
+    let parsed = path.components().collect::<PathBuf>();
+    if !parsed.is_absolute() {
+        return Err("Invalid directory".into());
+    }
+    if let Ok(h) = unsafe { FindWindowW(OWNER_CLASS, OWNER_TITLE) }
+        && routing::send_folder(h, &parsed)
+    {
+        return Ok(());
+    }
+    if folder_handler::open_native(&parsed) {
+        Ok(())
+    } else {
+        Err("Directory unavailable".into())
+    }
+}
 pub fn run(test: Option<PathBuf>, folder: Option<PathBuf>) -> TestResult {
     TESTING.set(test.is_some());
     if test.is_none()
         && let Ok(h) = unsafe { FindWindowW(OWNER_CLASS, OWNER_TITLE) }
     {
-        if let Some(ref path) = folder
-            && routing::send_folder(h, path)
-        {
-            return Ok(());
+        if let Some(path) = folder {
+            let path = std::path::absolute(path)?;
+            if routing::send_folder(h, &path)
+                || (path.is_dir() && folder_handler::open_native(&path))
+            {
+                return Ok(());
+            }
+            return Err("Directory unavailable".into());
         }
-        let cmd = if folder.is_some() {
-            FINDER
-        } else if std::env::args_os().any(|s| s == "--sync-pins") {
+        let cmd = if std::env::args_os().any(|s| s == "--sync-pins") {
             ENABLE_PIN_SYNC
         } else {
             START
@@ -1711,8 +1811,11 @@ pub fn run(test: Option<PathBuf>, folder: Option<PathBuf>) -> TestResult {
         return check::run(&mut shell, &dir);
     }
     if let Some(path) = folder.filter(|v| v.is_dir()) {
-        shell.command(FINDER);
-        shell.host.state.read(Finder, path, true);
+        if shell.host.state.pref.route_folders {
+            shell.host.state.route_folder(path);
+        } else {
+            folder_handler::open_native(&path);
+        }
     }
     // Keep the original standalone desktop installed and running if present.
     // A fullscreen copy would otherwise cover the new desktop.

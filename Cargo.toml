@@ -1,6 +1,6 @@
 [package]
 name = "luma-shell"
-version = "2.4.5"
+version = "2.5.1"
 edition = "2024"
 default-run = "luma-shell"
 description = "Luma Shell — a reversible desktop for Windows and Linux"

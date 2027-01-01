@@ -1,10 +1,10 @@
 [package]
 name = "luma-tray"
-version = "1.0.0"
+version = "2.0.0"
 edition = "2024"
 
 [dependencies]
-windows = { version = "0.62.2", features = ["Win32_Foundation","Win32_System_Com","Win32_UI_Accessibility","Win32_UI_WindowsAndMessaging","Win32_System_Variant"] }
+windows = { version = "0.62.2", features = ["Win32_Foundation","Win32_Graphics_Gdi","Win32_UI_HiDpi","Win32_System_Com","Win32_UI_Accessibility","Win32_UI_WindowsAndMessaging","Win32_System_Variant","Win32_System_Ole"] }
 
 [profile.release]
 opt-level = "s"

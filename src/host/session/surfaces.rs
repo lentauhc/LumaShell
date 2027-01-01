@@ -143,6 +143,8 @@ pub(super) enum Role {
     Overlay,
     Client(App),
     Notice,
+    Island,
+    Firefly,
     Update,
 }
 use Role::*;
@@ -154,7 +156,17 @@ impl Role {
         if let Client(a) = self { Some(a) } else { None }
     }
     pub fn bounds(self, d: Display, s: &State) -> RECT {
-        self.bounds_at(d, s, d.scale(s))
+        let scale = d.scale(s);
+        let pill = &s.addons.island;
+        if self == Island && !pill.moving && pill.size.y <= 30. {
+            // During playback the meters redraw repeatedly. Upload only the
+            // collapsed pill, with room for the lower position on narrow
+            // screens. Keep the full surface fixed throughout the animation.
+            let w = (((pill.size.x + 8.) * scale).ceil() as i32).min(width(d.rect));
+            let h = ((74. * scale).ceil() as i32).min(height(d.rect));
+            return at(d.rect.left + (width(d.rect) - w) / 2, d.rect.top, w, h);
+        }
+        self.bounds_at(d, s, scale)
     }
     fn backing(self, d: Display, s: &State) -> RECT {
         self.bounds_at(d, s, d.scale_at(1.5))
@@ -200,6 +212,19 @@ impl Role {
                     bw,
                     bh,
                 )
+            }
+            Island => {
+                let bw = ((406. * scale).ceil() as i32).min(w);
+                at(
+                    x + (w - bw) / 2,
+                    y,
+                    bw,
+                    ((310. * scale).ceil() as i32).min(h),
+                )
+            }
+            Firefly => {
+                let (sx, sy, sw, sh) = s.addons.sprite_bounds(w, h, scale);
+                at(x + sx, y + sy, sw, sh)
             }
             Notice => {
                 let nw = ((392. * scale).ceil() as i32).min(w);
@@ -564,9 +589,20 @@ impl View {
                     },
                 WS_POPUP,
             ),
+            Firefly => (
+                PANEL_CLASS,
+                "Luma Firefly",
+                WS_EX_TOOLWINDOW
+                    | WS_EX_LAYERED
+                    | WS_EX_NOACTIVATE
+                    | WS_EX_TRANSPARENT
+                    | WS_EX_TOPMOST,
+                WS_POPUP,
+            ),
             _ => (
                 PANEL_CLASS,
                 match role {
+                    Island => "Luma Island",
                     Top => "Luma Menu",
                     Dock => "Luma Dock",
                     Update => "Luma Update",
@@ -672,6 +708,9 @@ impl View {
         Ok(out)
     }
     pub(super) fn art_for(role: Role, art: &Art, c: &Canvas) -> Result<Art> {
+        if matches!(role, Island | Firefly) {
+            return art.panel_assets(c, false);
+        }
         art.for_window(
             c,
             matches!(role, Desktop | Client(Settings | About)),
@@ -727,7 +766,11 @@ impl View {
                 // Keep WIC targets, DirectWrite layouts and icon textures across
                 // all interface scales. Rebuild only for a larger Dock or rotation.
                 if dib.w < w || dib.h < h {
-                    let cap = self.role.backing(d, s);
+                    let cap = if self.role == Island {
+                        self.role.bounds_at(d, s, scale)
+                    } else {
+                        self.role.backing(d, s)
+                    };
                     let (cw, ch) = (width(cap).max(w), height(cap).max(h));
                     let c = Canvas::new(None, cw as u32, ch as u32)?;
                     self.art = Self::art_for(self.role, art, &c)?;
@@ -793,6 +836,13 @@ impl View {
     }
     pub fn hits(&self) -> &[Hit] {
         &self.map.hits
+    }
+    pub fn scroll_limit(&self, zone: Scroll) -> f32 {
+        self.map
+            .areas
+            .iter()
+            .find(|a| a.zone == zone)
+            .map_or(0., |a| a.max)
     }
     pub fn client_point(&self, p: POINT, d: Display) -> Point {
         if self.role.client().is_some() {
@@ -861,7 +911,11 @@ impl View {
                 _ => {
                     c.clear_alpha();
                     c.transform(1., origin, pt(0., 0.));
-                    if self.role == Update {
+                    if self.role == Island {
+                        ui::Scene::Island
+                    } else if self.role == Firefly {
+                        ui::Scene::Firefly
+                    } else if self.role == Update {
                         ui::Scene::Update(origin)
                     } else {
                         ui::Scene::Toast
@@ -1189,6 +1243,35 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn collapsed_island_covers_content_but_skips_empty_pixels() {
+        let mut s = crate::showcase::fixture();
+        let d = Display {
+            rect: at(-1920, -40, 1920, 1080),
+            dpi: 120,
+            primary: false,
+        };
+        for menus in [true, false] {
+            s.pref.style.menus = menus;
+            for n in 16..=30 {
+                s.pref.scale = n as f32 / 20.;
+                d.apply(&mut s);
+                for w in [65., 110., 218., 282.] {
+                    s.addons.island.size = pt(w, 29.);
+                    s.addons.island.moving = false;
+                    let rc = Island.bounds(d, &s);
+                    let area = d.logical(rc, s.scale);
+                    let y = if s.island_below_menu() { 38. } else { 3. };
+                    assert!(area.x <= s.screen.cx() - w * 0.5 - 1.);
+                    assert!(area.x + area.w >= s.screen.cx() + w * 0.5 + 1.);
+                    assert!(area.h >= y + 30.);
+                    s.addons.island.moving = true;
+                    let full = Island.bounds(d, &s);
+                    assert!(width(rc) * height(rc) * 5 < width(full) * height(full));
+                }
+            }
+        }
+    }
     #[test]
     fn retained_layers_cover_all_scales_and_orientations() {
         let mut s = crate::showcase::fixture();

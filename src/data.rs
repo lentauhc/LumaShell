@@ -316,7 +316,65 @@ impl Style {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Accessory {
+    Island,
+    Weather,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AccessoryLook {
+    pub layout: u8,
+    pub palette: u8,
+    pub material: u8,
+    pub transparency: f32,
+    pub outline: f32,
+    pub rounding: f32,
+}
+impl Default for AccessoryLook {
+    fn default() -> Self {
+        Self {
+            layout: 1,
+            palette: 0,
+            material: 0,
+            transparency: 0.,
+            outline: 0.16,
+            rounding: 1.,
+        }
+    }
+}
+impl AccessoryLook {
+    fn normalize(&mut self) {
+        self.layout = self.layout.min(2);
+        self.palette = self.palette.min(3);
+        self.material = self.material.min(2);
+        for v in [
+            &mut self.transparency,
+            &mut self.outline,
+            &mut self.rounding,
+        ] {
+            *v = v.clamp(0., 1.);
+        }
+    }
+}
 pub const PLUGIN_COUNT: usize = 5;
+
+// Pre-release profiles had a now-retired fourth slot. Never shift its
+// switch onto Cursor Companion or turn on Gravity Mode by accident.
+fn read_addons<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<[bool; crate::addons::FILES.len()], D::Error> {
+    let mut flags = Vec::<bool>::deserialize(d)?;
+    if flags.len() == 6 {
+        flags.remove(3);
+    }
+    let mut enabled = [false; crate::addons::FILES.len()];
+    for (slot, flag) in enabled.iter_mut().zip(flags) {
+        *slot = flag;
+    }
+    Ok(enabled)
+}
 
 // Older profiles contain only Tray and Animations. Missing slots stay off.
 fn read_plugins<'de, D: serde::Deserializer<'de>>(d: D) -> Result<[bool; PLUGIN_COUNT], D::Error> {
@@ -391,6 +449,12 @@ pub struct Prefs {
     pub hidden_files: bool,
     pub widgets: [bool; 4],
     pub widgets_locked: bool,
+    #[serde(deserialize_with = "read_addons")]
+    pub addons: [bool; crate::addons::FILES.len()],
+    pub weather_city: String,
+    pub weather_look: AccessoryLook,
+    pub island_look: AccessoryLook,
+    pub weather_pos: Option<[f32; 2]>,
     pub widget_pos: [Option<[f32; 2]>; 4],
     // Separate from the four fixed-size widgets so older JSON arrays remain valid.
     pub music_widget: bool,
@@ -466,6 +530,11 @@ impl Default for Prefs {
             hidden_files: false,
             widgets: [false; 4],
             widgets_locked: false,
+            addons: [false; crate::addons::FILES.len()],
+            weather_city: String::new(),
+            weather_look: AccessoryLook::default(),
+            island_look: AccessoryLook::default(),
+            weather_pos: None,
             widget_pos: [None; 4],
             music_widget: false,
             music_style: 0,
@@ -479,6 +548,12 @@ impl Default for Prefs {
     }
 }
 impl Prefs {
+    pub fn look_mut(&mut self, which: Accessory) -> &mut AccessoryLook {
+        match which {
+            Accessory::Island => &mut self.island_look,
+            Accessory::Weather => &mut self.weather_look,
+        }
+    }
     #[cfg(target_os = "linux")]
     pub fn path() -> PathBuf {
         glib::user_config_dir()
@@ -512,6 +587,8 @@ impl Prefs {
         };
         let mut pref = serde_json::from_slice::<Self>(&bytes)?;
         pref.style.normalize();
+        pref.island_look.normalize();
+        pref.weather_look.normalize();
         pref.wall = pref.wall.min(5);
         pref.wallpaper_fit = pref.wallpaper_fit.min(2);
         pref.wallpaper_fps = pref.wallpaper_fps.clamp(10, 60);
@@ -528,12 +605,19 @@ impl Prefs {
         pref.click_level = pref.click_level.min(2);
         pref.dock
             .retain(|p| !matches!(p, Pin::Local(Downloads | Trash)));
+        pref.weather_city = pref
+            .weather_city
+            .chars()
+            .filter(|v| !v.is_control())
+            .take(90)
+            .collect();
         pref.music_style = pref.music_style.min(crate::now_playing::STYLES.len() - 1);
         for point in pref
             .widget_pos
             .iter_mut()
             .flatten()
             .chain(&mut pref.music_pos)
+            .chain(&mut pref.weather_pos)
         {
             point[0] = point[0].clamp(0., 1.);
             point[1] = point[1].clamp(0., 1.);

@@ -12,6 +12,7 @@ export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct 2>/dev/n
 cargo build --release --locked
 sh packaging/linux/install.sh "$stage/$base" "$(realpath "${CARGO_TARGET_DIR:-target}/release/luma-shell")"
 install -m644 LINUX.md "$stage/$base/README.md"
+install -m644 DESKTOP.md "$stage/$base/DESKTOP.md"
 install -m644 GLASS.md "$stage/$base/GLASS.md"
 printf '%s\n' '#!/bin/sh' 'cd "$(dirname "$0")"' 'exec ./usr/bin/luma-shell "$@"' > "$stage/$base/luma-shell"
 chmod +x "$stage/$base/luma-shell"
@@ -29,6 +30,8 @@ if command -v makepkg >/dev/null && [[ $EUID != 0 ]];then
     (cd "$out"; makepkg -f --nodeps)
 fi
 mkdir -p "$out/plugins"
+(cd plugins/desktop && sha256sum --check sha256.txt)
+install -m644 plugins/desktop/*.luma "$out/plugins/"
 sh plugins/linux/build.sh "$out/plugins" > "$stage/hashes"
 diff -u plugins/linux/sha256.txt "$stage/hashes"
 rustc --edition=2024 -O plugins/glass.rs -o "$stage/glassgen"

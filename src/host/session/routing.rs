@@ -1,6 +1,7 @@
-//! Session-only Explorer integration. Never changes file associations, the
-//! logon shell or the ms-settings protocol. Ignore existing Explorer windows,
+//! IPC and fallback for programs bypassing the default folder verb.
+//! Ignore existing Explorer windows,
 //! shell namespace views, tab sets and foreground changes during an edit.
+use super::motion::native::opacity::Lease;
 use super::*;
 use std::{
     collections::HashSet,
@@ -24,13 +25,18 @@ use windows::{
 };
 const FOLDER_REQUEST: usize = 0x4c554d46;
 thread_local! {
+    static ROUTING:Cell<bool>=const{Cell::new(false)};
+    static FRESH:Cell<Option<(HWND,Instant)>>=const{Cell::new(None)};
     static FOLDERS:RefCell<Vec<PathBuf>>=const{RefCell::new(Vec::new())};
     static PROTECT_TASKBAR:Cell<bool>=const{Cell::new(false)};
     static TASK_CHANGED:Cell<bool>=const{Cell::new(false)};
     static BOUNDS_CHANGED:Cell<bool>=const{Cell::new(false)};
 }
+pub(super) fn take_folders() -> Vec<PathBuf> {
+    FOLDERS.with_borrow_mut(std::mem::take)
+}
 pub(super) fn send_folder(target: HWND, path: &Path) -> bool {
-    if !path.is_absolute() || !path.is_dir() {
+    if !local(path) || !path.is_dir() {
         return false;
     }
     let data = path.as_os_str().encode_wide().collect::<Vec<_>>();
@@ -101,6 +107,24 @@ fn local(path: &Path) -> bool {
         && name[1] == b':'
         && matches!(name[2], b'/' | b'\\')
 }
+pub(super) fn launch_folder(raw: &str) -> Option<PathBuf> {
+    let path = Path::new(raw);
+    let folder = if local(path) {
+        if path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("lnk"))
+            && !path.is_dir()
+        {
+            PathBuf::from(platform::shortcut_target(path).ok()?)
+        } else {
+            path.to_owned()
+        }
+    } else {
+        directory(raw)?
+    };
+    (local(&folder) && folder.is_dir()).then_some(folder)
+}
+
 unsafe extern "system" fn shown(
     _: HWINEVENTHOOK,
     event: u32,
@@ -111,6 +135,15 @@ unsafe extern "system" fn shown(
     _: u32,
 ) {
     if object != OBJID_WINDOW.0 || child != 0 || h.is_invalid() {
+        return;
+    }
+    if event == EVENT_OBJECT_CREATE {
+        if ROUTING.get()
+            && rescue::class_of(h) == "CabinetWClass"
+            && unsafe { GetAncestor(h, GA_ROOT) } == h
+        {
+            FRESH.set(Some((h, Instant::now())));
+        }
         return;
     }
     if event == EVENT_SYSTEM_FOREGROUND {
@@ -136,7 +169,13 @@ unsafe extern "system" fn shown(
         }
         return;
     }
-    motion::native::notice(h, event);
+    if !ROUTING.get()
+        || !FRESH
+            .get()
+            .is_some_and(|(id, at)| id == h && at.elapsed().as_millis() < 1500)
+    {
+        motion::native::notice(h, event);
+    }
     if event != EVENT_OBJECT_SHOW {
         TASK_CHANGED.set(true);
         BOUNDS_CHANGED.set(true);
@@ -165,6 +204,25 @@ struct Hooks(Vec<HWINEVENTHOOK>);
 impl Hooks {
     fn start() -> Self {
         let mut v = vec![];
+        // Listen for creation only within Explorer. A foreground change alone
+        // isn't evidence that it's safe to conceal an existing window.
+        let pid = rescue::pid_of(unsafe { GetShellWindow() });
+        if pid != 0 {
+            let hook = unsafe {
+                SetWinEventHook(
+                    EVENT_OBJECT_CREATE,
+                    EVENT_OBJECT_CREATE,
+                    None,
+                    Some(shown),
+                    pid,
+                    0,
+                    WINEVENT_OUTOFCONTEXT,
+                )
+            };
+            if !hook.is_invalid() {
+                v.push(hook);
+            }
+        }
         for e in [
             EVENT_SYSTEM_FOREGROUND,
             EVENT_OBJECT_SHOW,
@@ -197,6 +255,8 @@ impl Hooks {
 impl Drop for Hooks {
     fn drop(&mut self) {
         PROTECT_TASKBAR.set(false);
+        ROUTING.set(false);
+        FRESH.set(None);
         for h in self.0.drain(..) {
             unsafe {
                 let _ = UnhookWinEvent(h);
@@ -385,6 +445,8 @@ struct Candidate {
 #[derive(Default)]
 pub(super) struct Router {
     known: HashSet<isize>,
+    curtain: Option<(Lease, Instant)>,
+    closing: Option<Instant>,
     candidate: Option<Candidate>,
     first: Option<(HWND, Instant)>,
     hooks: Hooks,
@@ -406,6 +468,25 @@ impl Router {
         self.hooks = Hooks::start();
         self.pins = platform::pin_blob();
     }
+    pub fn enable(&mut self, on: bool) -> bool {
+        if ROUTING.replace(on) == on {
+            return false;
+        }
+        FRESH.set(None);
+        self.curtain = None;
+        self.closing = None;
+        self.first = None;
+        self.candidate = None;
+        self.known = explorer_windows();
+        true
+    }
+    pub fn pending(&self) -> bool {
+        self.candidate.is_some()
+            || self.curtain.is_some()
+            || self
+                .first
+                .is_some_and(|(_, at)| at.elapsed().as_millis() < 420)
+    }
     pub fn protect(on: bool) {
         PROTECT_TASKBAR.set(on);
     }
@@ -424,8 +505,10 @@ impl Session {
         if TESTING.get() {
             return;
         }
-        for path in FOLDERS.with_borrow_mut(std::mem::take) {
-            if path.is_dir() {
+        for path in take_folders() {
+            if !self.host.state.pref.route_folders || self.host.state.tab_count() >= 24 {
+                folder_handler::open_native(&path);
+            } else if path.is_dir() {
                 self.prepare(display_for(&self.screens, pointer()));
                 self.host.state.route_folder(path);
                 self.repaint(false);
@@ -501,6 +584,23 @@ impl Session {
             return;
         }
         let fg = unsafe { GetForegroundWindow() };
+        if let Some(sent) = r.closing {
+            if sent.elapsed().as_millis() < 220
+                && r.first
+                    .is_some_and(|(id, _)| unsafe { IsWindow(Some(id)).as_bool() })
+            {
+                return;
+            }
+            r.closing = None;
+            r.curtain = None;
+            r.first = None;
+        }
+        if r.curtain
+            .as_ref()
+            .is_some_and(|(_, at)| at.elapsed().as_millis() > 1050)
+        {
+            r.curtain = None;
+        }
         if let Some(req) = &r.candidate {
             let handled = s.finder.path == req.path && !s.finder.loading && !s.finder.error;
             if handled {
@@ -522,8 +622,11 @@ impl Session {
                     }
                     // Only a newly created, single-tab, unmodified filesystem
                     // view is closed, after Finder has read the exact path.
-                    unsafe {
-                        let _ = PostMessageW(Some(req.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+                    if unsafe { PostMessageW(Some(req.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) }
+                        .is_ok()
+                        && r.curtain.is_some()
+                    {
+                        r.closing = Some(Instant::now());
                     }
                     self.host.render = true;
                 }
@@ -534,7 +637,15 @@ impl Session {
             {
                 r.candidate = None;
             }
+            if r.candidate.is_none() && r.closing.is_none() {
+                r.curtain = None;
+                r.first = None;
+            }
             return;
+        }
+        if r.first.is_some_and(|(id, _)| id != fg) || s.panel != Panel::Closed {
+            r.curtain = None;
+            r.first = None;
         }
         if r.known.contains(&(fg.0 as isize))
             || rescue::class_of(fg) != "CabinetWClass"
@@ -546,12 +657,34 @@ impl Session {
             r.first = Some((fg, Instant::now()));
         }
         let age = r.first.unwrap().1.elapsed();
-        if age.as_millis() > 1600 {
+        if age.as_millis() > 420 || s.tab_count() >= 24 {
+            r.curtain = None;
+            r.first = None;
             r.known.insert(fg.0 as isize);
             return;
         }
         if !eligible(fg) {
+            r.curtain = None;
             return;
+        }
+        // Apps can bypass ShellExecute with explorer.exe /select. Use the
+        // guarded opacity lease only during the handoff of a fresh frame.
+        if r.curtain.is_none()
+            && FRESH
+                .get()
+                .is_some_and(|(id, at)| id == fg && at.elapsed().as_millis() < 350)
+        {
+            FRESH.set(None);
+            if self.guard.is_some()
+                && !self
+                    .allow_explorer
+                    .as_ref()
+                    .is_some_and(|(_, at)| at.elapsed().as_secs() < 6)
+                && let Ok(lease) = Lease::prepare(fg, self.host.hwnd)
+                && lease.fade().is_ok()
+            {
+                r.curtain = Some((lease, Instant::now()));
+            }
         }
         let Some((path, file)) = read_location(fg) else {
             return;
@@ -562,9 +695,11 @@ impl Session {
             && *allowed == path
         {
             self.allow_explorer = None;
+            r.curtain = None;
             return;
         }
         if !path.is_dir() || s.tab_count() >= 24 {
+            r.curtain = None;
             return;
         }
         r.candidate = Some(Candidate {
@@ -581,6 +716,14 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn direct_folder_launch_resolves_only_directories() {
+        let here = std::env::current_dir().unwrap();
+        assert_eq!(launch_folder(here.to_str().unwrap()), Some(here));
+        assert!(launch_folder(std::env::current_exe().unwrap().to_str().unwrap()).is_none());
+        assert!(launch_folder("shell:RecycleBinFolder").is_none());
+        assert!(launch_folder(r"\\server\share").is_none());
+    }
     #[test]
     fn only_local_explorer_locations() {
         assert_eq!(

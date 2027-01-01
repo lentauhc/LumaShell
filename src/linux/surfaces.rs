@@ -79,6 +79,8 @@ pub enum Role {
     Overlay,
     Client(App),
     Notice,
+    Island,
+    Firefly,
     Update,
     Windowed,
 }
@@ -138,6 +140,19 @@ impl Role {
                     bw,
                     bh,
                 )
+            }
+            Island => {
+                let bw = ((406. * scale).ceil() as i32).min(w);
+                at(
+                    x + (w - bw) / 2,
+                    y,
+                    bw,
+                    ((310. * scale).ceil() as i32).min(h),
+                )
+            }
+            Firefly => {
+                let (sx, sy, sw, sh) = s.addons.sprite_bounds(w, h, scale);
+                at(x + sx, y + sy, sw, sh)
             }
             Notice => {
                 let nw = ((392. * scale).ceil() as i32).min(w);
@@ -277,16 +292,28 @@ impl Frame {
         c.scale(1. / k, 1. / k);
         let (dx, dy) = self.bend;
         if dx.abs() + dy.abs() > 0.2 {
-            let strips = (h * k / 4.).ceil().clamp(1., 220.) as i32;
-            for i in 0..strips {
-                let t = i as f64 / strips as f64;
+            // Map shared strip boundaries to a continuous source, with both
+            // ends pinned. Translating every strip separately can sample past
+            // the bitmap or skip whole lines on a fast upward drag.
+            let rows = (h * k).max(1.);
+            let strips = (rows / 4.).ceil().clamp(1., 220.) as i32;
+            let lag = (dy * k).clamp(-0.18 * rows, 0.18 * rows);
+            let source = |y: f64| y - lag * 4. * (y / rows) * (1. - y / rows);
+            c.set_antialias(cairo::Antialias::None);
+            let mut a = 0.;
+            let mut from = 0.;
+            for i in 1..=strips {
+                let b = (rows * i as f64 / strips as f64).round();
+                let to = source(b);
+                let t = (a + b) / (2. * rows);
                 let amp = (t * std::f64::consts::PI * 0.55).sin() * t;
-                let a = (h * k * t).round();
-                let b = (h * k * (i + 1) as f64 / strips as f64).round();
                 let _ = c.save();
                 c.rectangle(0., a, w * k, b - a);
                 c.clip();
-                let _ = c.set_source_surface(src, dx * amp * k, dy * amp * k);
+                c.translate(0., a);
+                c.scale(1., (b - a) / (to - from));
+                let _ = c.set_source_surface(src, dx * amp * k, -from);
+                (a, from) = (b, to);
                 let _ = c.paint_with_alpha(self.alpha);
                 let _ = c.restore();
             }
@@ -462,6 +489,7 @@ impl View {
                 Dock if s.pref.side == 2 => (true, true, false, true),
                 Dock => (false, true, true, true),
                 Notice => (true, false, false, true),
+                Island | Firefly => (true, false, true, false),
                 Update => (false, true, true, false),
                 _ => (true, true, true, true),
             };
@@ -473,7 +501,10 @@ impl View {
             ] {
                 win.set_anchor(e, on);
             }
-            if self.role == Update {
+            if matches!(self.role, Island | Firefly) {
+                win.set_layer_shell_margin(Edge::Left, rect.left - d.rect.left);
+                win.set_layer_shell_margin(Edge::Top, rect.top - d.rect.top);
+            } else if self.role == Update {
                 win.set_layer_shell_margin(Edge::Left, rect.left - d.rect.left);
                 win.set_layer_shell_margin(Edge::Bottom, d.rect.bottom - rect.bottom);
             }
@@ -570,7 +601,7 @@ impl View {
         }
     }
     fn input(&self, s: &State, origin: Point) {
-        if !matches!(self.role, Dock | Notice | Update) {
+        if !matches!(self.role, Dock | Notice | Update | Island | Firefly) {
             return;
         }
         let region = cairo::Region::create();
@@ -646,7 +677,11 @@ impl View {
                 _ => {
                     c.clear_alpha();
                     c.transform(1., origin, pt(0., 0.));
-                    if self.role == Update {
+                    if self.role == Island {
+                        ui::Scene::Island
+                    } else if self.role == Firefly {
+                        ui::Scene::Firefly
+                    } else if self.role == Update {
                         ui::Scene::Update(origin)
                     } else {
                         ui::Scene::Toast
@@ -781,6 +816,45 @@ impl Drop for View {
 #[cfg(test)]
 mod motion_tests {
     use super::*;
+    #[test]
+    fn fast_jelly_bends_keep_every_interior_scanline_opaque() {
+        for scale in [1, 2] {
+            let (w, h) = (229, 139);
+            let (sw, sh) = (w * scale, h * scale);
+            let mut src = cairo::ImageSurface::create(cairo::Format::ARgb32, sw, sh).unwrap();
+            src.data().unwrap().fill(255);
+            let mut f = Frame {
+                surface: Some(src),
+                scale,
+                size: (w, h),
+                alpha: 1.,
+                zoom: 1.,
+                ..Default::default()
+            };
+            let output = cairo::ImageSurface::create(cairo::Format::ARgb32, sw, sh).unwrap();
+            let c = cairo::Context::new(&output).unwrap();
+            c.scale(scale as f64, scale as f64);
+            for zoom in [1., 0.93, 1.05] {
+                f.zoom = zoom;
+                for bend in [(45., -36.), (-45., 36.), (0., -1.), (-15., 22.)] {
+                    f.bend = bend;
+                    f.paint(&c);
+                    let inset = ((1. - zoom).max(0.) * sh as f64 * 0.5).ceil() as i32 + 3;
+                    output
+                        .with_data(|out| {
+                            for row in inset..sh - inset {
+                                let a = out[((row * sw + sw / 2) * 4 + 3) as usize];
+                                assert_eq!(
+                                    a, 255,
+                                    "row={row}, scale={scale}, zoom={zoom}, bend={bend:?}"
+                                );
+                            }
+                        })
+                        .unwrap();
+                }
+            }
+        }
+    }
     #[test]
     fn cairo_dust_keeps_source_and_premultiplied_alpha() {
         let (w, h) = (165, 111);

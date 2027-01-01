@@ -112,7 +112,9 @@ impl State {
                         return false;
                     }
                     let area = self.work_area().inset(12.);
-                    let pos = if i == crate::now_playing::MUSIC_WIDGET {
+                    let pos = if i == crate::addons::WEATHER_WIDGET {
+                        &mut self.pref.weather_pos
+                    } else if i == crate::now_playing::MUSIC_WIDGET {
                         &mut self.pref.music_pos
                     } else {
                         &mut self.pref.widget_pos[i]
@@ -258,6 +260,11 @@ impl State {
         self.pointer = p;
         let hit = self.hit(p);
         self.hover = hit.act;
+        if !self.shell
+            && let Some(a) = hit.owner
+        {
+            self.addons.gravity.cancel(a as isize);
+        }
         let mut original = Rect::default();
         if let Some(a) = hit.owner {
             if self.active() != Some(a) {
@@ -332,6 +339,8 @@ impl State {
                     self.dispatch(Act::Max(a), rect);
                 } else if press.dragged && (p.x < 5. || p.x > self.screen.w - 5.) {
                     self.dispatch(Act::Tile(a, p.x < 5.), rect);
+                } else if press.dragged && !self.shell {
+                    self.preview_drop(Some(a));
                 }
                 return;
             }

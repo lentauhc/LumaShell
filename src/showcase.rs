@@ -335,5 +335,85 @@ fn music_preview(dir: &Path, c: &Canvas, art: &Art) -> Output {
     c.end()?;
     c.save(&dir.join("MusicWidgets.png"))?;
     s.page(Page::Widgets);
-    snapshot("MusicSettings", dir, &mut s, c, art)
+    snapshot("MusicSettings", dir, &mut s, c, art)?;
+    desktop_preview(dir, &mut s, c, art)
+}
+
+// Only render these optional samples when the separate plugin files are available.
+fn desktop_preview(dir: &Path, s: &mut State, c: &Canvas, art: &Art) -> Output {
+    use crate::addons::{
+        Command as Cmd, DYNAMIC, WEATHER,
+        weather::{Current, Report},
+    };
+    s.pref.addons.fill(true);
+    s.init_addons();
+    if !s.addons.on(DYNAMIC) || !s.addons.on(WEATHER) {
+        return Ok(());
+    }
+    s.pref.motion = false;
+    s.pref.theme = 1;
+    s.pref.island_look = AccessoryLook {
+        layout: 2,
+        palette: 1,
+        material: 2,
+        transparency: 0.24,
+        outline: 0.52,
+        rounding: 0.90,
+    };
+    s.pref.weather_look = AccessoryLook {
+        layout: 2,
+        palette: 2,
+        material: 1,
+        transparency: 0.22,
+        outline: 0.48,
+        rounding: 0.89,
+    };
+    s.pref.weather_city = "Сочи".into();
+    s.addons.city.clone_from(&s.pref.weather_city);
+    s.addons.weather.report = Some(Report {
+        place: "Сочи, RU".into(),
+        now: Current {
+            temperature_2m: 21.,
+            apparent_temperature: 22.,
+            weather_code: 2,
+            wind_speed_10m: 2.6,
+            relative_humidity_2m: 65,
+            wind_gusts_10m: 4.7,
+            is_day: 1,
+        },
+    });
+    s.pref.widgets.fill(false);
+    s.pref.music_widget = false;
+    s.page(Page::Plugins);
+    s.toast = None;
+    s.tick_addons();
+    s.animate_addons(Some((0, pt(1296., 473.), s.screen.w)), true);
+    s.areas.clear();
+    s.set_offset(Scroll::Side, 2000.);
+    // Locate the card from actual hit regions. Text metrics differ by platform.
+    for (target, name) in [(DYNAMIC, "IslandSettings"), (WEATHER, "WeatherSettings")] {
+        for page in 0..24 {
+            let offset = 120. * page as f32;
+            s.set_offset(Scroll::Prefs, offset);
+            s.advance();
+            c.begin(s.scale);
+            ui::draw(s, c, art);
+            c.end()?;
+            if let Some(h) = s
+                .hits
+                .iter()
+                .find(|h| h.act == Act::Addon(target) && h.rect.h > 25.)
+            {
+                let top = s.win(Settings).unwrap().b.y;
+                s.set_offset(Scroll::Prefs, (offset + h.rect.cy() - top - 106.).max(0.));
+                break;
+            }
+        }
+        snapshot(name, dir, s, c, art)?;
+    }
+    s.wins.clear();
+    s.on_desktop = true;
+    s.island_command(Cmd::Toggle);
+    s.tick_addons();
+    snapshot("DynamicIsland", dir, s, c, art)
 }

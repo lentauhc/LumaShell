@@ -15,13 +15,13 @@ x11rb::atom_manager! {
     pub Atoms: Cookies {
         _NET_CLIENT_LIST_STACKING, _NET_CLIENT_LIST, _NET_WM_STATE,
         _NET_WM_STATE_FULLSCREEN, _NET_WM_STATE_HIDDEN, _NET_WM_STATE_ABOVE,
-        _NET_WM_STATE_SKIP_TASKBAR, _NET_WM_STATE_MAXIMIZED_VERT,
+        _NET_WM_STATE_SKIP_TASKBAR, _NET_WM_STATE_MAXIMIZED_VERT, _NET_WM_STATE_DEMANDS_ATTENTION,
         _NET_WM_STATE_MAXIMIZED_HORZ, _NET_WM_WINDOW_TYPE,
         _NET_WM_WINDOW_TYPE_DOCK, _NET_WM_WINDOW_TYPE_DESKTOP,
         _NET_WM_WINDOW_TYPE_NORMAL, _NET_WM_WINDOW_TYPE_DIALOG,
         _NET_WM_PID, _NET_WM_NAME, _NET_WM_DESKTOP, _NET_CURRENT_DESKTOP,
         _NET_WM_STRUT, _NET_WM_STRUT_PARTIAL, _NET_SHOWING_DESKTOP,
-        _NET_ACTIVE_WINDOW, _NET_CLOSE_WINDOW, _GTK_APPLICATION_ID,
+        _NET_ACTIVE_WINDOW, _NET_CLOSE_WINDOW, _GTK_APPLICATION_ID, _NET_MOVERESIZE_WINDOW, _NET_FRAME_EXTENTS,
         WM_CHANGE_STATE, UTF8_STRING,
     }
 }
@@ -354,6 +354,9 @@ impl X11 {
                 }
                 out.rects.insert(w as isize, rect);
             }
+            if active != w && state.contains(&a._NET_WM_STATE_DEMANDS_ATTENTION) {
+                out.attention.insert(w as isize);
+            }
             if active == w {
                 out.name = if !app_id.is_empty() {
                     app_id.clone()
@@ -383,6 +386,42 @@ impl X11 {
             event,
         );
         let _ = self.conn.flush();
+    }
+    pub(super) fn gravity_rect(&self, w: u32, pid: u32) -> Option<Bounds> {
+        let a = &self.atoms;
+        if pid == 0 || self.num(w, a._NET_WM_PID) != pid {
+            return None;
+        }
+        let state = self.nums(w, a._NET_WM_STATE);
+        if [
+            a._NET_WM_STATE_FULLSCREEN,
+            a._NET_WM_STATE_HIDDEN,
+            a._NET_WM_STATE_MAXIMIZED_VERT,
+            a._NET_WM_STATE_MAXIMIZED_HORZ,
+            a._NET_WM_STATE_ABOVE,
+        ]
+        .iter()
+        .any(|v| state.contains(v))
+        {
+            return None;
+        }
+        let mut b = self.rect(w)?;
+        let frame = self.nums(w, a._NET_FRAME_EXTENTS);
+        if let [l, r, t, d] = frame[..] {
+            b.left -= l.min(120) as i32;
+            b.top -= t.min(120) as i32;
+            b.right += r.min(120) as i32;
+            b.bottom += d.min(120) as i32;
+        }
+        Some(b)
+    }
+    pub(super) fn drop_y(&self, w: u32, y: i32) {
+        // EWMH NorthWest gravity, Y only, application as source.
+        self.send(
+            w,
+            self.atoms._NET_MOVERESIZE_WINDOW,
+            [1 | (1 << 9) | (1 << 12), 0, y as u32, 0, 0],
+        )
     }
     pub fn focus(&self, w: u32) {
         self.send(w, self.atoms._NET_ACTIVE_WINDOW, [2, CURRENT_TIME, 0, 0, 0]);

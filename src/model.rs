@@ -14,6 +14,7 @@ use std::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Page {
     Plugins,
+    PluginLook(Accessory),
     Shell,
     System,
     Input,
@@ -70,6 +71,12 @@ pub const PAGES: [Page; 24] = [
 impl Page {
     pub fn info(self, en: bool) -> (&'static str, &'static str, u32) {
         let (ru, eng, sym, col) = match self {
+            Self::PluginLook(Accessory::Island) => {
+                ("Dynamic Island", "Dynamic Island", "\u{e995}", 0x38394b)
+            }
+            Self::PluginLook(Accessory::Weather) => {
+                ("Weather Desktop", "Weather Desktop", "\u{e706}", 0x308fce)
+            }
             Self::Plugins => ("Плагины", "Plugins", "\u{e74c}", 0x9762db),
             Self::Shell => ("Оболочка", "Desktop shell", "\u{e737}", 0x1e75ef),
             Self::System => (
@@ -237,7 +244,21 @@ pub enum Toggle {
     Widget(usize),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LookSlider {
+    Transparency,
+    Outline,
+    Rounding,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LookChoice {
+    Layout(u8),
+    Palette(u8),
+    Material(u8),
+    Reset,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Slide {
+    Look(Accessory, LookSlider),
     Shine,
     Refraction,
     DockGap,
@@ -266,9 +287,10 @@ impl Slide {
             Self::Scale => (16. + 14. * x).round() / 20.,
             Self::Size => (28. + 50. * x).round(),
             Self::Zoom => 1.1 + x,
-            Self::Brightness(_) | Self::DockTransparency | Self::DockBorderTransparency => {
-                (x * 100.).round() / 100.
-            }
+            Self::Look(..)
+            | Self::Brightness(_)
+            | Self::DockTransparency
+            | Self::DockBorderTransparency => (x * 100.).round() / 100.,
             Self::DockGap => (6. + 64. * x).round() / 100.,
             Self::DockMargin => (28. * x).round(),
             Self::IconScale => (65. + 50. * x).round() / 100.,
@@ -336,6 +358,11 @@ pub enum Edit {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Act {
     GlassPlugin,
+    Addon(usize),
+    Look(Accessory, LookChoice),
+    Island(crate::addons::Command),
+    SetCity,
+    DropWindows,
     Finish(u8),
     DockAlign(u8),
     Indicator(u8),
@@ -390,6 +417,8 @@ pub enum Act {
     Accept,
     GoBack,
     Page(Page),
+    #[cfg(windows)]
+    FileManager(bool),
     Toggle(Toggle),
     Slide(Slide),
     Media(crate::media::Transport),
@@ -554,6 +583,7 @@ pub struct Work {
     pub web: String,
     pub addr: String,
     pub folder_name: String,
+    pub new_on_desktop: bool,
     pub note: usize,
     pub note_filter: String,
     pub todo: String,
@@ -618,6 +648,7 @@ pub struct QuickAccess {
     pub reading: bool,
 }
 pub struct State {
+    pub addons: crate::addons::Addons,
     pub plugins: crate::host::session::plugins::Plugins,
     pub material: Option<crate::glass::Pack>,
     pub surface_origin: Point,
@@ -736,6 +767,7 @@ impl State {
             on_desktop: true,
             layout: Default::default(),
             plugins: Default::default(),
+            addons: Default::default(),
             material: None,
             surface_origin: pt(0., 0.),
             brightness: Default::default(),
@@ -803,6 +835,7 @@ impl State {
     }
     pub fn watch_music(&self) -> bool {
         self.pref.music_widget
+            || self.addons.island_on()
             || self.panel == Panel::Center
             || self.win(Music).is_some_and(|w| !w.minimized)
             || self.settings.page == Page::Widgets
@@ -814,8 +847,19 @@ impl State {
     pub fn accent(&self) -> Color {
         rgb(ACCENTS[self.pref.accent])
     }
+    pub fn open_in_files_label(&self) -> &'static str {
+        if self.windows_folders() {
+            self.t("Открыть в Проводнике", "Open in File Explorer")
+        } else {
+            self.t("Открыть в Finder", "Open in Finder")
+        }
+    }
+    pub fn windows_folders(&self) -> bool {
+        cfg!(windows) && self.shell && !self.pref.route_folders
+    }
     pub fn title(&self, i: Icon) -> &str {
         match i {
+            Icon::Local(Finder) if self.windows_folders() => self.t("Проводник", "File Explorer"),
             Icon::Local(a) => a.title(self.en()),
             Icon::Link(j) => self.programs.get(j).map(|l| l.name.as_str()).unwrap_or(""),
             Icon::Task(h) => self
@@ -921,6 +965,7 @@ impl State {
     }
     pub fn running(&self, icon: Icon) -> bool {
         match icon {
+            Icon::Local(Finder) if self.windows_folders() => self.tasks.iter().any(explorer_task),
             Icon::Local(a) => a == Finder || self.wins.iter().any(|w| w.app == a),
             Icon::Link(i) => self
                 .programs
@@ -945,6 +990,7 @@ impl State {
         if self.pref.recent && !self.demo {
             for t in self.tasks.iter().take(if self.shell { 48 } else { 6 }) {
                 if !v.iter().any(|i| match i {
+                    Icon::Local(Finder) if self.windows_folders() => explorer_task(t),
                     Icon::Link(j) => matches_task(&self.programs[*j], t),
                     Icon::Task(h) => self
                         .tasks
@@ -980,8 +1026,9 @@ impl State {
         } else {
             self.screen
         };
-        let w = screen.w;
-        let h = screen.h;
+        self.work_area_for(screen.w, screen.h)
+    }
+    pub fn work_area_for(&self, w: f32, h: f32) -> Rect {
         let space = if self.pref.hide {
             6.
         } else if self.shell {
@@ -1105,6 +1152,7 @@ impl State {
     pub fn text(&self, f: Field) -> &str {
         match f {
             Field::Query => &self.search.text,
+            Field::City => &self.addons.city,
             Field::Prefs => &self.settings.filter,
             Field::Finder => &self.finder.filter,
             Field::Library => &self.library.filter,
@@ -1341,6 +1389,11 @@ impl State {
 }
 fn same_executable(a: &str, b: &str) -> bool {
     !a.is_empty() && (a == b || (cfg!(windows) && a.eq_ignore_ascii_case(b)))
+}
+pub fn explorer_task(task: &Task) -> bool {
+    std::path::Path::new(&task.file)
+        .file_name()
+        .is_some_and(|n| n.eq_ignore_ascii_case("explorer.exe"))
 }
 pub fn same_program(a: &Task, b: &Task) -> bool {
     a.hwnd == b.hwnd

@@ -300,6 +300,7 @@ fn cursor(act: Act) {
     }
 }
 struct Host {
+    preview_clip: Option<session::extras::Clipboard>,
     edges: Edges,
     hotkeys: Hotkeys,
     previews: Previews,
@@ -336,6 +337,9 @@ impl Host {
         s.system = platform::Machine::detect();
         s.folders = platform::folders();
         s.load_glass();
+        if !shell && !TESTING.get() {
+            s.init_addons();
+        }
         s.dpi = unsafe { GetDpiForWindow(hwnd) } as f32 / 96.;
         s.resize(size.0, size.1);
         if s.pref.show_desktop
@@ -380,6 +384,7 @@ impl Host {
             frames: 0,
             size,
             file,
+            preview_clip: None,
             started: start,
         })
     }
@@ -878,6 +883,22 @@ impl Host {
         self.replies();
         self.effects()?;
         self.tick();
+        if !TESTING.get() && self.state.addons.on(crate::addons::CLIP) {
+            if let Some(text) = self
+                .preview_clip
+                .get_or_insert_with(|| session::extras::Clipboard::start(self.hwnd))
+                .poll()
+            {
+                self.state.record_clip(text)
+            }
+        } else {
+            self.preview_clip = None
+        }
+        self.render |= self.state.tick_addons();
+        self.render |= std::mem::take(&mut self.state.addons.island.dirty);
+        let cursor = (0, self.state.pointer, self.state.screen.w);
+        self.render |= self.state.animate_addons(Some(cursor), self.active);
+        self.render |= self.state.preview_physics();
         self.render |= self.state.brightness_update();
         if !TESTING.get() && self.hotkeys.set(self.state.pref.hotkeys).is_err() {
             self.state.pref.hotkeys = false;
@@ -943,7 +964,7 @@ impl Host {
             if s.animating { 14 } else { 45 }
         } else if s.pref.edge_bars && !self.active && s.full {
             105
-        } else if self.render || watch && self.active {
+        } else if self.render || s.addons.frame || watch && self.active {
             // Count the time spent presenting the previous frame.
             16u32.saturating_sub(self.last_frame.elapsed().as_millis().min(16) as u32)
         } else if self.active && s.work.editor.focus.is_some() {

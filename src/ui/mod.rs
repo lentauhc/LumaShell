@@ -6,8 +6,11 @@ use std::{
 mod clients;
 mod desktop;
 mod finder;
+mod finish;
+mod island;
 mod launcher;
 mod liquid;
+mod nature;
 use liquid::Surface;
 mod menus;
 mod music;
@@ -94,6 +97,8 @@ pub enum Scene {
     Client(App),
     Overlay,
     Toast,
+    Island,
+    Firefly,
     Update(Point),
 }
 pub fn draw(s: &mut State, c: &Canvas, art: &Art) {
@@ -163,6 +168,8 @@ pub fn scene(s: &mut State, c: &Canvas, art: &Art, scene: Scene) {
             u.popup();
         }
         Scene::Toast => u.toast(),
+        Scene::Island => u.island(),
+        Scene::Firefly => u.firefly(),
         Scene::Update(origin) => {
             let b = r(origin.x + 7., origin.y + 6., 112., 30.);
             let hot = u.over(b, Act::InstallUpdate);
@@ -349,6 +356,47 @@ impl Ui<'_> {
         let s = self.s;
         let rad = d * 0.24;
         match icon {
+            Icon::Local(Finder) if s.windows_folders() => {
+                c.shadow(
+                    b.pad(d * 0.035, d * 0.12),
+                    rad * 0.44,
+                    d * 0.055,
+                    d * 0.04,
+                    0.2,
+                );
+                c.round(
+                    b.sub(d * 0.03, d * 0.1, d * 0.48, d * 0.35),
+                    d * 0.085,
+                    rgb(0xf5a621),
+                );
+                c.round(
+                    b.sub(d * 0.03, d * 0.19, d * 0.94, d * 0.68),
+                    d * 0.07,
+                    rgb(0xf8b637),
+                );
+                c.round(
+                    b.sub(d * 0.08, d * 0.26, d * 0.84, d * 0.5),
+                    d * 0.04,
+                    WHITE,
+                );
+                c.gradient(
+                    b.sub(d * 0.03, d * 0.33, d * 0.94, d * 0.55),
+                    d * 0.08,
+                    rgb(0xffe681),
+                    rgb(0xffc437),
+                );
+                c.gradient(
+                    b.sub(d * 0.27, d * 0.66, d * 0.46, d * 0.24),
+                    d * 0.055,
+                    rgb(0x359ef8),
+                    rgb(0x1062be),
+                );
+                c.round(
+                    b.sub(d * 0.39, d * 0.68, d * 0.22, d * 0.06),
+                    d * 0.025,
+                    rgb(0x093766),
+                );
+            }
             Icon::Local(a) if (a as usize) < 23 && a != Calendar => {
                 c.shadow(b, rad, d * 0.045, d * 0.025, 0.16);
                 if let Some(img) = self.art.icon(c, a as usize) {

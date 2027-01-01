@@ -209,6 +209,7 @@ pub fn watch(args: &[std::ffi::OsString], test: bool) -> TestResult {
                 restore_others(&other);
             }
             motion::native::opacity::recover(pid);
+            folder_handler::recover(pid);
         }
     }
     Ok(())

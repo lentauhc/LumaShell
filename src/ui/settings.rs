@@ -40,12 +40,7 @@ impl Ui<'_> {
             }
             let mut rows = 0;
             for (i, pg2) in PAGES.into_iter().enumerate() {
-                if !s.shell
-                    && matches!(
-                        pg2,
-                        Page::Plugins | Page::Shell | Page::Input | Page::System
-                    )
-                {
+                if !s.shell && matches!(pg2, Page::Shell | Page::Input | Page::System) {
                     continue;
                 }
                 let (title, icon, color) = pg2.info(s.en());
@@ -65,6 +60,7 @@ impl Ui<'_> {
                     pg2 == Page::System
                 } else {
                     pg == pg2
+                        || pg2 == Page::Plugins && matches!(pg, Page::PluginLook(_))
                         || pg2 == Page::System && matches!(pg, Page::Section(_) | Page::Detail(_))
                 };
                 if selected || self.over(row, Act::Page(pg2)) {
@@ -256,6 +252,212 @@ impl Rows<'_, '_> {
             );
         }
         b
+    }
+    fn desktop_plugins(&mut self, items: [(&str, &str, u32, &str); crate::addons::FILES.len()]) {
+        use crate::addons::*;
+        let u = self.u;
+        let c = u.c;
+        let p = &u.p;
+        let s = u.s;
+        let t = |ru, en| tr(s.en(), ru, en);
+        let only = match s.settings.page {
+            Page::PluginLook(Accessory::Island) => Some(DYNAMIC),
+            Page::PluginLook(Accessory::Weather) => Some(WEATHER),
+            _ => None,
+        };
+        for (i, (name, glyph, tint, desc)) in items.into_iter().enumerate() {
+            if only.is_some_and(|id| i != id) {
+                continue;
+            }
+            let on = s.addons.on(i);
+            let action = Act::Addon(i);
+            let label = if on {
+                t("Отключить", "Disable")
+            } else {
+                t("Включить", "Enable")
+            };
+            let bw = (c.width(label, 13., Normal) + 28.).max(88.);
+            let width = (self.w - bw - 90.).max(90.);
+            let body = c.run(desc, 12.5, Normal, width, true);
+            let b = self.take((body.height + 44.).max(68.), 9.);
+            u.card(b);
+            let ic = b.sub(13., (b.h - 36.) / 2., 36., 36.);
+            let col = rgb(tint);
+            c.gradient(ic, 10., col.mix(WHITE, 0.25), col);
+            u.addon_icon(ic, i, glyph);
+            c.strong(name, b.sub(60., 10., width, 20.), 14.5, p.ink);
+            c.place(&body, pt(b.x + 60., b.y + 33.), p.sub);
+            let btn = b.sub(b.w - bw - 13., (b.h - 28.) / 2., bw, 28.);
+            let color = if on { p.sub } else { p.tint };
+            c.round(
+                btn,
+                14.,
+                color.a(if u.over(btn, action) { 0.26 } else { 0.135 }),
+            );
+            c.ctr(label, btn, 13., if on { p.ink } else { p.tint });
+            u.region(btn, action);
+            if !on {
+                continue;
+            }
+            if i == DYNAMIC {
+                self.accessory_settings(Accessory::Island);
+            } else if i == CLIP {
+                let b = self.group(1);
+                self.action(
+                    b,
+                    0,
+                    t("Очистить историю", "Clear history"),
+                    &s.addons.island.entries.len().to_string(),
+                    Act::Island(Command::Clear),
+                );
+            } else if i == WEATHER {
+                let b = self.take(34., 7.);
+                u.field(
+                    b.sub(0., 0., b.w - 108., 33.),
+                    Field::City,
+                    t("Название города", "City name"),
+                    false,
+                );
+                u.button(
+                    b.sub(b.w - 100., 2., 100., 29.),
+                    t("Обновить", "Refresh"),
+                    Act::SetCity,
+                    true,
+                );
+                let msg = s.weather_label();
+                self.note(&msg);
+                self.accessory_settings(Accessory::Weather);
+            } else if i == GRAVITY {
+                let b = self.group(1);
+                self.action(
+                    b,
+                    0,
+                    t("Уронить окна Luma", "Drop Luma windows"),
+                    "",
+                    Act::DropWindows,
+                );
+            }
+        }
+    }
+    fn accessory_settings(&mut self, which: Accessory) {
+        let u = self.u;
+        let p = &u.p;
+        let c = u.c;
+        let t = |ru, en| tr(u.s.en(), ru, en);
+        let (mut look, first) = match which {
+            Accessory::Weather => (u.s.pref.weather_look, t("Небо", "Sky")),
+            Accessory::Island => (u.s.pref.island_look, t("Графит", "Graphite")),
+        };
+        let rows = [
+            (
+                t("Прозрачность", "Transparency"),
+                LookSlider::Transparency,
+                look.transparency,
+            ),
+            (
+                t("Обводка", "Outline opacity"),
+                LookSlider::Outline,
+                look.outline,
+            ),
+            (
+                t("Скругление", "Corners"),
+                LookSlider::Rounding,
+                look.rounding,
+            ),
+        ];
+        // Only the previews follow the thumb. The real surface is updated on release.
+        for &(_, slot, _) in &rows {
+            let slide = Slide::Look(which, slot);
+            if let Some(x) = u.s.slider_preview(slide, Some(Settings)) {
+                let v = slide.value(x);
+                match slot {
+                    LookSlider::Transparency => look.transparency = v,
+                    LookSlider::Outline => look.outline = v,
+                    LookSlider::Rounding => look.rounding = v,
+                }
+            }
+        }
+        let title = self.take(30., 5.);
+        let heading = match which {
+            Accessory::Island => t("Стиль островка", "Island style"),
+            Accessory::Weather => t("Стиль погоды", "Weather style"),
+        };
+        c.strong(heading, title.pad(3., 0.), 14., p.ink);
+        let reset = title.sub(title.w - 94., 1., 94., 28.);
+        let a = Act::Look(which, LookChoice::Reset);
+        if u.over(reset, a) {
+            c.round(reset, 12., p.tint.a(0.1))
+        }
+        c.ctr(t("Сбросить", "Reset"), reset, 13., p.tint);
+        u.region(reset, a);
+        let swatches = self.take(87., 9.);
+        let width = (swatches.w - 24.) / 4.;
+        if swatches.intersect(u.clip.get()).h > 0. {
+            for (j, title) in [
+                first,
+                t("Ирис", "Iris"),
+                t("Мята", "Mint"),
+                t("Закат", "Sunset"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let b = swatches.sub((width + 8.) * j as f32, 0., width, swatches.h);
+                let action = Act::Look(which, LookChoice::Palette(j as u8));
+                let active = j == look.palette as usize;
+                let preview = b.row(0., 62.);
+                let color = if active { p.tint } else { p.ink };
+                if active || u.over(b, action) {
+                    c.rim(
+                        preview.inset(1.),
+                        14.,
+                        color.a(if active { 1. } else { 0.3 }),
+                        2.,
+                    );
+                }
+                u.accessory_sample(
+                    preview.inset(4.),
+                    which,
+                    AccessoryLook {
+                        palette: j as u8,
+                        ..look
+                    },
+                );
+                c.ctr(title, b.row(62., 23.), 12.5, color);
+                u.region(b, action);
+            }
+        }
+        let layout = |n| Act::Look(which, LookChoice::Layout(n));
+        self.options(
+            t("Формат", "Layout"),
+            &[
+                (t("Мини", "Mini"), layout(0)),
+                (t("Обычный", "Standard"), layout(1)),
+                (t("Подробный", "Detailed"), layout(2)),
+            ],
+            look.layout as usize,
+        );
+        let mat = |n| Act::Look(which, LookChoice::Material(n));
+        self.options(
+            t("Материал", "Material"),
+            &[
+                (t("Стекло", "Clear"), mat(0)),
+                (t("Дымка", "Mist"), mat(1)),
+                (t("Призма", "Prism"), mat(2)),
+            ],
+            look.material as usize,
+        );
+        let b = self.group(rows.len());
+        for (j, (label, slot, v)) in rows.into_iter().enumerate() {
+            self.range(
+                b,
+                j,
+                label,
+                Slide::Look(which, slot),
+                v,
+                &format!("{:.0}%", v * 100.),
+            );
+        }
     }
     fn section(&mut self, msg: &str) {
         let b = self.take(29., 4.);
@@ -1101,10 +1303,68 @@ impl Rows<'_, '_> {
         let p = &u.p;
         let pct = |n: f32| format!("{:.0}%", n * 100.);
         match pg {
-            Page::Plugins => {
-                self.glass_options();
+            Page::Plugins | Page::PluginLook(_) => {
+                if pg == Page::Plugins {
+                    self.glass_options();
+                    self.section(t("Рабочий стол и островок", "Desktop and island"));
+                    self.note(t("Каждый плагин включается отдельно. Luma ищет файлы .luma в папках Plugins и «Загрузки».","Enable each plugin separately. Luma finds .luma files in Plugins or Downloads."));
+                }
+                let desktop = [
+                    (
+                        "Dynamic Island",
+                        "\u{e995}",
+                        0x38394b,
+                        t(
+                            "Музыка, уведомления Luma, питание, звук и сеть вверху экрана.",
+                            "Music, Luma alerts, power, volume and network at the top of the screen.",
+                        ),
+                    ),
+                    (
+                        "Clipboard Island",
+                        "\u{e8c8}",
+                        0x7166db,
+                        t(
+                            "Включает Dynamic Island. Хранит до 16 скопированных текстов в памяти до выхода или отключения. Возможны пароли.",
+                            "Enables Dynamic Island. Stores up to 16 copied texts in memory until exit or disable. May include passwords.",
+                        ),
+                    ),
+                    (
+                        "Weather Desktop",
+                        "\u{e706}",
+                        0x308fce,
+                        t(
+                            "Погода на рабочем столе. Название города отправляется в Open-Meteo.",
+                            "Desktop weather. Your city name is sent to Open-Meteo.",
+                        ),
+                    ),
+                    (
+                        "Cursor Companion",
+                        "\u{e734}",
+                        0xed9626,
+                        t(
+                            "Светлячок с мягким следом летит за курсором.",
+                            "A firefly with a soft trail follows your pointer.",
+                        ),
+                    ),
+                    (
+                        "Gravity Mode",
+                        "\u{e74b}",
+                        0x9863d6,
+                        t(
+                            "Отпустите окно после перетаскивания. Оно упадёт и отскочит от других окон или нижнего края.",
+                            "Release a dragged window and watch it fall and bounce off other windows or the bottom edge.",
+                        ),
+                    ),
+                ];
+                self.desktop_plugins(desktop);
+                if !s.shell || matches!(pg, Page::PluginLook(_)) {
+                    return;
+                }
                 self.section(t("Другие плагины", "More plugins"));
-                self.note(t("Скачайте нужные плагины с GitHub и нажмите «Применить». Их можно отключить в любой момент.","Download plugins individually from GitHub, then select Apply. Disable them here at any time."));
+                self.note(t(
+                    system_text("Для Tray поместите LumaTray.exe в «Загрузки» или Plugins рядом с Luma. Для остальных плагинов нажмите «Скачать», затем «Применить».","Скачайте нужные плагины с GitHub и нажмите «Применить». Их можно отключить в любой момент."),
+                    system_text("For Tray, put LumaTray.exe in Downloads or the Plugins folder next to Luma. For other plugins, select Download, then Apply.", "Download plugins individually from GitHub, then select Apply. Disable them here at any time.")
+                ));
                 let catalog = [
                     (
                         "Tray",
@@ -1112,11 +1372,11 @@ impl Rows<'_, '_> {
                         0x347ef0,
                         t(
                             system_text(
-                                "Трей Windows в меню «•••» верхней панели.",
+                                "Кнопка «•••» открывает скрытые значки Windows с их обычными меню.",
                                 "Индикаторы приложений в меню «•••» верхней панели.",
                             ),
                             system_text(
-                                "Windows tray in the ••• menu on the menu bar.",
+                                "The ••• button opens the Windows hidden icons flyout with native menus.",
                                 "Show StatusNotifier items in the ••• menu.",
                             ),
                         ),
@@ -2245,6 +2505,33 @@ impl Rows<'_, '_> {
             t("значков в Dock", "Dock items")
         );
         u.c.txt(&detail, b.sub(122., 40., b.w - 138., 25.), 13., u.p.sub);
+        #[cfg(windows)]
+        {
+            self.section(t("Файловый менеджер", "File manager"));
+            let choice = self.take(35., 8.);
+            u.segment(
+                choice,
+                &[
+                    ("Finder", Act::FileManager(true)),
+                    (
+                        t("Проводник Windows", "File Explorer"),
+                        Act::FileManager(false),
+                    ),
+                ],
+                usize::from(!s.pref.route_folders),
+            );
+            self.note(if s.pref.route_folders {
+                t(
+                    "Win + E, Dock и обычные папки открываются в Finder, пока работает Luma.",
+                    "Win + E, the Dock and folders open in Finder while Luma is running.",
+                )
+            } else {
+                t(
+                    "Win + E, Dock и папки открываются в Проводнике Windows.",
+                    "Win + E, the Dock and folders open in File Explorer.",
+                )
+            });
+        }
         self.toggles(&[
             (
                 t(
@@ -2285,6 +2572,7 @@ impl Rows<'_, '_> {
                 Toggle::StartKeys,
                 s.pref.start_keys,
             ),
+            #[cfg(target_os = "linux")]
             (
                 t(
                     system_text(
@@ -2378,7 +2666,10 @@ impl Rows<'_, '_> {
                 t("Приложения", "Launchpad"),
                 system_text("Win  /  Ctrl + Esc", "Super / Ctrl + Esc"),
             ),
-            ("Finder", system_text("Win + E", "Super + E")),
+            (
+                u.s.title(Icon::Local(Finder)),
+                system_text("Win + E", "Super + E"),
+            ),
             (
                 t("Системные настройки", "System Settings"),
                 system_text("Win + I", "Super + I"),

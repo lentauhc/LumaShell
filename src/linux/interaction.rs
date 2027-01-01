@@ -85,6 +85,10 @@ impl Host {
                 self.state.effects.push(Effect::Job(Job::ReloadPrograms));
                 return Ok(());
             }
+            Event::Returned => {
+                self.extras.sway.returned(id);
+                return Ok(());
+            }
             Event::FilesChanged => {
                 self.files_at = Some(Instant::now());
                 return Ok(());
@@ -268,6 +272,12 @@ impl Host {
                                     s.dispatch(Act::Max(a), Rect::default());
                                 } else {
                                     s.last_click = Some((Instant::now(), Act::Move(a), p));
+                                    if s.addons.on(crate::addons::GRAVITY) {
+                                        self.extras.grab = v.xid();
+                                        if self.layer {
+                                            self.extras.sway.grab(v.id, s, &self.displays)
+                                        }
+                                    }
                                     v.win.begin_move_drag(1, root_x, root_y, time);
                                 }
                             }
@@ -297,6 +307,15 @@ impl Host {
             }
             Event::Motion(x, y) => {
                 let p = v.local(s, display, x, y);
+                if self.layer && s.addons.on(LIGHT) {
+                    let screen = if v.role.client().is_some() {
+                        let pos = display.local(v.rect.left, v.rect.top, s.scale);
+                        pt(pos.x + p.x, pos.y + p.y)
+                    } else {
+                        p
+                    };
+                    self.extras.pointer = (x > -1000. && y > -1000.).then_some((v.display, screen));
+                }
                 if s.pressed.is_none() || self.source == Some(v.id) {
                     v.dirty |= s.move_pointer(p, &v.canvas);
                     if old_hover != s.hover {
@@ -311,6 +330,7 @@ impl Host {
                 }
             }
             Event::Up(x, y) => {
+                self.extras.sway.returned(id);
                 let p = v.local(s, display, x, y);
                 s.up(p);
                 if v.role == Desktop {
